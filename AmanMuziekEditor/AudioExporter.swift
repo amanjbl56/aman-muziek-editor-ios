@@ -114,8 +114,7 @@ enum AudioExporter {
             AVNumberOfChannelsKey: 2,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleavedKey: true
+            AVLinearPCMIsBigEndianKey: false
         ]
         let tempFile = try AVAudioFile(
             forWriting: tempURL,
@@ -181,8 +180,7 @@ enum AudioExporter {
             AVNumberOfChannelsKey: 2,
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleavedKey: false
+            AVLinearPCMIsBigEndianKey: false
         ]
         let outputFile = try AVAudioFile(
             forWriting: outputURL,
