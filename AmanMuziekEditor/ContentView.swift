@@ -301,7 +301,7 @@ struct ContentView: View {
                     inputHint: "Typ halve tonen tussen -12 en +12, bijvoorbeeld 4 of -2,5.",
                     toDisplay: { $0 },
                     fromDisplay: { $0 },
-                    displayText: { decimal($0) },
+                    displayText: { ContentView.decimal($0) },
                     neutralValue: 0
                 )
                 Text("Hoger of lager, zonder dat het tempo verandert.")
@@ -377,7 +377,7 @@ struct ContentView: View {
                 )
                 FineSlider(
                     label: "Fade-in",
-                    valueText: "\(decimal(model.fadeIn)) s",
+                    valueText: "\(Self.decimal(model.fadeIn)) s",
                     value: $model.fadeIn,
                     range: 0...10,
                     step: 0.5,
@@ -385,11 +385,11 @@ struct ContentView: View {
                     inputHint: "Typ seconden tussen 0 en 10, bijvoorbeeld 2,5.",
                     toDisplay: { $0 },
                     fromDisplay: { $0 },
-                    displayText: { decimal($0) }
+                    displayText: { ContentView.decimal($0) }
                 )
                 FineSlider(
                     label: "Fade-out",
-                    valueText: "\(decimal(model.fadeOut)) s",
+                    valueText: "\(Self.decimal(model.fadeOut)) s",
                     value: $model.fadeOut,
                     range: 0...10,
                     step: 0.5,
@@ -397,7 +397,7 @@ struct ContentView: View {
                     inputHint: "Typ seconden tussen 0 en 10, bijvoorbeeld 2,5.",
                     toDisplay: { $0 },
                     fromDisplay: { $0 },
-                    displayText: { decimal($0) }
+                    displayText: { ContentView.decimal($0) }
                 )
                 Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                     .font(.subheadline)
@@ -608,7 +608,7 @@ struct ContentView: View {
         return value > 0 ? "+\(text)" : text
     }
 
-    private func decimal(_ value: Double) -> String {
+    private static func decimal(_ value: Double) -> String {
         String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
     }
 

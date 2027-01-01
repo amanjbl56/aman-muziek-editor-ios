@@ -185,19 +185,18 @@ enum LibraryStore {
 }
 
 
-/// Bestandsgrootte in het Nederlands: leesbaar (KB/MB met komma) plus
-/// het exacte aantal bytes, bijv. "4,82 MB · 5.053.221 bytes".
+/// Bestandsgrootte in het Nederlands: alleen MB (2 decimalen,
+/// komma), en bij bestanden kleiner dan 1 MB alleen hele KB.
+/// Bijv. "4,82 MB" of "482 KB" — bewust geen bytes erbij.
 enum FileSizeFormat {
     static func text(bytes: Int64) -> String {
-        "\(readable(bytes: bytes)) · \(grouped(bytes)) bytes"
+        readable(bytes: bytes)
     }
 
     static func readable(bytes: Int64) -> String {
         let value = Double(bytes)
-        if bytes < 1024 {
-            return "\(bytes) bytes"
-        } else if bytes < 1024 * 1024 {
-            return dutch(value / 1024) + " KB"
+        if bytes < 1024 * 1024 {
+            return "\(Int((value / 1024).rounded())) KB"
         } else if bytes < 1024 * 1024 * 1024 {
             return dutch(value / (1024 * 1024)) + " MB"
         } else {
@@ -207,13 +206,6 @@ enum FileSizeFormat {
 
     private static func dutch(_ value: Double) -> String {
         String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
-    }
-
-    private static func grouped(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "nl_NL")
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 }
 
