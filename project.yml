@@ -16,6 +16,16 @@ targets:
       - path: AmanMuziekEditor
     dependencies:
       - package: LAME
+    preBuildScripts:
+      - name: Diagnose bouwlog (tijdelijk)
+        script: |
+          if [ -f /tmp/aman-diag-done ]; then exit 0; fi
+          touch /tmp/aman-diag-done
+          cd "$SRCROOT"
+          xcodebuild -project AmanMuziekEditor.xcodeproj -scheme AmanMuziekEditor -configuration Release -sdk iphoneos -derivedDataPath /tmp/aman-diag-build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > /tmp/aman-diag.log 2>&1 || true
+          grep -E 'error:' /tmp/aman-diag.log | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          grep -E 'BUILD (FAILED|SUCCEEDED)' /tmp/aman-diag.log | head -3 | while IFS= read -r line; do echo "::notice::$line"; done
+          exit 0
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aman.muziekeditor
@@ -27,6 +37,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         ENABLE_BITCODE: "NO"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
 schemes:
   AmanMuziekEditor:
     build:
