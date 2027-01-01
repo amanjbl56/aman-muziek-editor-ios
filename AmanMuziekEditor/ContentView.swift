@@ -189,7 +189,7 @@ struct ContentView: View {
             }
             .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
-            .navigationTitle("Muziek Editor")
+            .navigationTitle("Aman Muziek Editor")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
