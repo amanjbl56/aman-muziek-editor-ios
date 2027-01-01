@@ -7,6 +7,13 @@ import UIKit
 /// blijft zoals het was.
 struct LibraryCard: View {
     @ObservedObject var model: AudioEditorModel
+    /// .library = mappen Origineel/Bewerkt, .recent = recente lijst.
+    var mode: Mode = .library
+
+    enum Mode {
+        case library
+        case recent
+    }
 
     enum Tab: String, CaseIterable {
         case original = "Origineel"
@@ -24,10 +31,14 @@ struct LibraryCard: View {
 
     private var visibleItems: [LibraryItem] {
         let items: [LibraryItem]
-        switch tab {
-        case .original: items = model.originalItems
-        case .edited: items = model.editedItems
-        case .recent: items = model.recentItems
+        if mode == .recent {
+            items = model.recentItems
+        } else {
+            switch tab {
+            case .original: items = model.originalItems
+            case .edited: items = model.editedItems
+            case .recent: items = model.recentItems
+            }
         }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return items }
@@ -40,15 +51,17 @@ struct LibraryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Bibliotheek", systemImage: "folder.fill")
+            Label(mode == .recent ? "Recent" : "Bibliotheek",
+                  systemImage: mode == .recent ? "clock.arrow.circlepath" : "folder.fill")
                 .font(.headline)
 
-            Picker("Map", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
+            if mode == .library {
+                Picker("Map", selection: $tab) {
+                    Text("Origineel").tag(Tab.original)
+                    Text("Bewerkt").tag(Tab.edited)
                 }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
 
             TextField("Zoek op titel, artiest of album", text: $searchText)
                 .textFieldStyle(.roundedBorder)
@@ -68,7 +81,7 @@ struct LibraryCard: View {
                 }
             }
 
-            if tab == .recent {
+            if mode == .recent {
                 Button(role: .destructive) {
                     confirmClearRecent = true
                 } label: {
@@ -149,6 +162,9 @@ struct LibraryCard: View {
     private var emptyText: String {
         if !searchText.isEmpty {
             return "Niets gevonden voor “\(searchText)”."
+        }
+        if mode == .recent {
+            return "Nog geen recente muziek. Nummers die je opent of bewerkt, verschijnen hier."
         }
         switch tab {
         case .original:
