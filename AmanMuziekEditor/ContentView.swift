@@ -69,7 +69,11 @@ struct ContentView: View {
     @State private var presetToRename: AudioEditorModel.UserPreset?
     @State private var presetRenameText = ""
     @State private var presetToDelete: AudioEditorModel.UserPreset?
-    /// Gekozen muziek-loop mode (Bewerken én Player).
+    /// Muziek-loop alleen in de Player (in plaats van de
+    /// hoesfoto), zelf aan/uit te zetten in Instellingen.
+    /// In Bewerken staat altijd gewoon de hoesfoto.
+    @AppStorage("muziekLoopAan") private var muziekLoopAan = true
+    /// Gekozen muziek-loop mode voor de Player.
     @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
     private var loopMode: LoopMode { LoopMode(rawValue: loopModeRaw) ?? .golven }
     /// Weergave: automatisch (volgt iOS), dag of nacht.
@@ -181,6 +185,9 @@ struct ContentView: View {
                         pasteBar(copied)
                     }
                     chooseCard
+                    if !model.hasFile && !model.isImporting {
+                        emptyEditStateCard
+                    }
                     if model.hasFile {
                         playerCard
                         tempoPitchCard
@@ -192,14 +199,27 @@ struct ContentView: View {
                         saveButton
                     }
                     if let status = model.statusMessage, !model.isImporting {
-                        Text(status)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(accent)
+                            Text(status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            accent.opacity(colorScheme == .dark ? 0.16 : 0.10),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        )
                     }
                     Text("Aman Muziek Editor · versie \(appVersion)")
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
                         .padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
@@ -384,7 +404,7 @@ struct ContentView: View {
                             icon: "waveform.path",
                             color: .pink,
                             title: "Muziek-loop",
-                            value: loopMode.name
+                            value: muziekLoopAan ? loopMode.name : "Uit"
                         )
                         settingsDivider
                         settingsNavRow(
@@ -492,6 +512,7 @@ struct ContentView: View {
                     trimOpen = false
                     slowedOpen = true
                     presetsOpen = false
+                    muziekLoopAan = true
                     loopModeRaw = LoopMode.golven.rawValue
                 }
                 Button("Annuleren", role: .cancel) {}
@@ -592,10 +613,22 @@ struct ContentView: View {
     private var muziekLoopSettingsPage: some View {
         SettingsSubpage(title: "Muziek-loop") {
             settingsScroll {
+                VStack(alignment: .leading, spacing: 8) {
+                    settingsGroup("PLAYER") {
+                        settingsToggleRow(
+                            icon: "waveform.path", color: .pink,
+                            title: "Muziek-loop in Player",
+                            isOn: $muziekLoopAan
+                        )
+                    }
+                    settingsFootnote("Aan: in de Player beweegt de loop in plaats van de hoesfoto. Uit: in de Player zie je gewoon de hoesfoto. In Bewerken zie je altijd de hoesfoto.")
+                }
+
                 settingsGroup("MODE", padded: true) {
-                    Text("Een prachtige visualisatie die meebeweegt op de muziek, in Bewerken én in de Player. Kies de mode die jij het mooist vindt; hij wordt meteen toegepast.")
+                    Text("Een prachtige visualisatie die meebeweegt op de muziek, alleen in de Player. Kies de mode die jij het mooist vindt; hij wordt meteen toegepast en onthouden.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(LoopMode.allCases) { mode in
                         Button {
                             loopModeRaw = mode.rawValue
@@ -635,27 +668,32 @@ struct ContentView: View {
                             }
                             .padding(8)
                             .background {
-                                RoundedRectangle(cornerRadius: 14)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .fill(loopMode == mode
                                           ? accent.opacity(0.12)
                                           : Color.clear)
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 14).strokeBorder(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
                                             loopMode == mode ? accent : Color.primary.opacity(0.10),
                                             lineWidth: loopMode == mode ? 2 : 1
                                         )
                                     }
                             }
-                            .contentShape(RoundedRectangle(cornerRadius: 14))
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(SoftPressStyle())
                         .accessibilityLabel("Muziek-loop \(mode.name)\(loopMode == mode ? ", gekozen" : "")")
                         .accessibilityAddTraits(loopMode == mode ? .isSelected : [])
                     }
-                    Text("De loop reageert op het echte geluidsniveau van je muziek en pauzeert rustig mee. Met “Animaties verminderen” aan blijft hij stilstaand.")
+                    Text(muziekLoopAan
+                         ? "De loop reageert op het echte geluidsniveau van je muziek en pauzeert rustig mee. Met “Animaties verminderen” aan blijft hij stilstaand."
+                         : "De loop staat uit. Je mode-keuze blijft bewaard voor als je hem weer aanzet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .opacity(muziekLoopAan ? 1 : 0.45)
+                .animation(.easeInOut(duration: 0.2), value: muziekLoopAan)
             }
         }
     }
@@ -949,6 +987,7 @@ struct ContentView: View {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -974,6 +1013,7 @@ struct ContentView: View {
             .font(.body)
             .foregroundStyle(.primary)
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .layoutPriority(1)
     }
 
@@ -1056,6 +1096,7 @@ struct ContentView: View {
                     .font(.body)
                     .foregroundStyle(destructive ? Color.red : Color.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .layoutPriority(1)
                 Spacer(minLength: 8)
             }
@@ -1110,6 +1151,7 @@ struct ContentView: View {
                         Text("Kies muziek uit Bestanden, of haal het geluid uit een video in Foto's.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer()
@@ -1131,14 +1173,45 @@ struct ContentView: View {
                 .buttonStyle(SoftProminentStyle())
             }
             .disabled(model.isImporting || model.isExporting)
-            if model.isImporting {
-                HStack(spacing: 10) {
-                    ProgressRing()
-                    Text("Muziek laden…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+        }
+    }
+
+    /// Rustige lege staat zolang er nog geen muziek gekozen is:
+    /// in drie stappen wat je hier kunt doen, zonder rommel.
+    private var emptyEditStateCard: some View {
+        card {
+            sectionTitle("Zo werkt het", systemImage: "sparkles")
+            emptyStateRow(
+                icon: "folder.fill", color: .blue,
+                title: "1. Kies je muziek",
+                text: "Uit Bestanden, of haal het geluid uit een video in Foto's."
+            )
+            emptyStateRow(
+                icon: "slider.horizontal.3", color: .purple,
+                title: "2. Bewerk naar smaak",
+                text: "Tempo, pitch, slowed & reverb, equalizer, volume en knippen."
+            )
+            emptyStateRow(
+                icon: "square.and.arrow.down.fill", color: .green,
+                title: "3. Bewaar je versie",
+                text: "Als MP3 of WAV, met titel en hoesfoto. Het origineel blijft heel."
+            )
+        }
+    }
+
+    private func emptyStateRow(icon: String, color: Color,
+                               title: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            settingsIcon(icon, color: color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
         }
     }
 
@@ -1158,6 +1231,7 @@ struct ContentView: View {
                 .animation(.spring(response: 0.5, dampingFraction: 0.8), value: model.isPlaying)
             Text(model.metaTitle.isEmpty ? model.fileName : model.metaTitle)
                 .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
@@ -1165,15 +1239,10 @@ struct ContentView: View {
                 Text(model.metaArtist)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity)
-            }
-            if loopMode != .uit {
-                LoopVisualizerView(
-                    mode: loopMode,
-                    isPlaying: model.isPlaying && model.playbackMode == .editor
-                )
-                .frame(height: 92)
             }
             PlayerProgressView(model: model, clock: model.clock)
             HStack(spacing: 28) {
@@ -1615,10 +1684,10 @@ struct ContentView: View {
         }
         .padding(12)
         .background {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(accent.opacity(colorScheme == .dark ? 0.20 : 0.12))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 16)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .strokeBorder(accent.opacity(0.55), lineWidth: 1.2)
                 }
         }
@@ -1887,12 +1956,22 @@ struct ContentView: View {
                             }
                             .pickerStyle(.segmented)
                         }
-                        Text("WAV wordt \(FileSizeFormat.text(bytes: model.expectedWAVSize))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Text("MP3 wordt ongeveer \(FileSizeFormat.text(bytes: model.expectedMP3Size))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("WAV-grootte")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(FileSizeFormat.text(bytes: model.expectedWAVSize))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                        }
+                        HStack {
+                            Text("MP3-grootte (ongeveer)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(FileSizeFormat.text(bytes: model.expectedMP3Size))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                        }
                         Button {
                             model.export(format: defaultFormat == "wav" ? .wav : .mp3)
                         } label: {
@@ -1969,12 +2048,12 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if liquidGlassOn {
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(colorScheme == .dark
                           ? Color.white.opacity(0.07)
                           : Color.white.opacity(0.78))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(
                             LinearGradient(
                                 colors: [
                                     accent.opacity(0.55 * themeEnv.intensity),
@@ -1986,10 +2065,10 @@ struct ContentView: View {
                         )
                     }
             } else {
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(Color(.systemBackground))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(
                             accent.opacity(0.35),
                             lineWidth: 1
                         )
@@ -1999,8 +2078,8 @@ struct ContentView: View {
         // Eén zachte, diepe schaduw per kader (elevation), zodat
         // de kaart mooi zweeft zonder fps te kosten.
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.55 : 0.14),
-            radius: 11, y: 6
+            color: .black.opacity(colorScheme == .dark ? 0.50 : 0.10),
+            radius: 10, y: 5
         )
     }
 
@@ -2008,9 +2087,14 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: systemImage)
                 .foregroundStyle(accent)
+                .frame(width: 24)
             Text(title)
                 .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     /// Themakaart met kleurstaaltjes om uit te kiezen.
@@ -2073,30 +2157,55 @@ struct ContentView: View {
     }
 
     private func metadataField(label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.subheadline)
+                .font(.subheadline.weight(.medium))
             TextField(label, text: text)
-                .textFieldStyle(.roundedBorder)
+                .font(.body)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    Color(.tertiarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
         }
     }
 
     @ViewBuilder
     private func coverPreview(size: CGFloat) -> some View {
+        let cornerRadius = min(20, max(10, size * 0.12))
         if let image = cachedCoverImage {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
                 .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                }
         } else {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(.tertiarySystemBackground))
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [
+                        accent.opacity(colorScheme == .dark ? 0.30 : 0.18),
+                        accent.opacity(colorScheme == .dark ? 0.12 : 0.07)
+                    ],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
                 .frame(width: size, height: size)
                 .overlay {
                     Image(systemName: "music.note")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: min(52, max(18, size * 0.30)), weight: .medium))
+                        .foregroundStyle(accent.opacity(0.75))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(accent.opacity(0.25), lineWidth: 1)
                 }
         }
     }
@@ -2150,16 +2259,22 @@ struct SectionHeader: View {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
                     .foregroundStyle(accent)
+                    .frame(width: 24)
                 Text(title)
                     .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
             } label: {
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .background(Color(.tertiarySystemBackground), in: Circle())
+                    .contentShape(Circle())
             }
             .accessibilityLabel(expanded ? "\(title) inklappen" : "\(title) uitklappen")
             Spacer()
@@ -2174,8 +2289,9 @@ struct SectionHeader: View {
             } label: {
                 Image(systemName: "arrow.counterclockwise")
                     .font(.subheadline.weight(.semibold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .background(Color(.tertiarySystemBackground), in: Circle())
+                    .contentShape(Circle())
             }
             .accessibilityLabel("\(title) resetten")
         }
@@ -2771,13 +2887,13 @@ struct SoftProminentStyle: ButtonStyle {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .background {
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(LinearGradient(
                             colors: [accent, themeEnv.secondary(dark: colorScheme == .dark)],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         ))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 14)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(Color.white.opacity(configuration.isPressed ? 0.22 : 0.06))
                         }
                 }
@@ -2811,7 +2927,7 @@ struct SoftBorderedStyle: ButtonStyle {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background {
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(accent.opacity(configuration.isPressed ? 0.22 : 0.12))
                         .overlay {
                             RoundedRectangle(cornerRadius: 12)
