@@ -6,10 +6,46 @@ import UIKit
 /// - Bewerken: rustig beginscherm met keuzeknoppen, speler en
 ///   gegroepeerde bewerksecties; bewaren via één knop + scherm.
 /// - Bibliotheek: de mappen Origineel en Bewerkt.
-/// - Recent: recente muziek met wis-optie.
+/// - Player: al je muziek afspelen met volgende/vorige.
+/// - Instellingen: thema's, weergave en alle voorkeuren.
+/// De volgorde van de onderbalk kan Amaŋ zelf slepen in
+/// Instellingen → Onderbalk; standaard is de volgorde hierboven.
 struct ContentView: View {
     @StateObject private var model = AudioEditorModel()
-    @State private var selectedTab = 0
+    @State private var selectedTab = "bewerken"
+    /// Volgorde van de onderbalk, door Amaŋ zelf te slepen in
+    /// Instellingen. Standaard: Bewerken · Bibliotheek · Player ·
+    /// Instellingen.
+    @AppStorage("onderbalkVolgorde") private var tabOrderRaw = "bewerken,bibliotheek,player,instellingen"
+    /// Gekozen kleurthema (Instellingen → Weergave).
+    @AppStorage("thema") private var themeID = AppThemes.defaultID
+    /// Kleursterkte: zacht / normaal / fel.
+    @AppStorage("kleurSterkte") private var colorIntensityRaw = "normaal"
+    @AppStorage("golfvormTonen") private var showWaveform = true
+
+    static let tabInfo: [(id: String, title: String, icon: String)] = [
+        ("bewerken", "Bewerken", "slider.horizontal.3"),
+        ("bibliotheek", "Bibliotheek", "folder.fill"),
+        ("player", "Player", "play.circle.fill"),
+        ("instellingen", "Instellingen", "gearshape.fill")
+    ]
+    static let defaultTabOrder = "bewerken,bibliotheek,player,instellingen"
+
+    private var tabOrder: [String] {
+        let saved = tabOrderRaw.split(separator: ",").map(String.init)
+        let valid = saved.filter { id in Self.tabInfo.contains { $0.id == id } }
+        let missing = Self.tabInfo.map { $0.id }.filter { !valid.contains($0) }
+        return valid + missing
+    }
+
+    private var themeEnv: ThemeEnvironment {
+        ThemeEnvironment(
+            theme: AppThemes.theme(id: themeID),
+            intensity: colorIntensityRaw == "zacht" ? 0.6
+                : colorIntensityRaw == "fel" ? 1.4 : 1.0
+        )
+    }
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
     @State private var showImporter = false
     @State private var showPhotoPicker = false
     @State private var showCoverPicker = false
@@ -35,27 +71,26 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            editTab
-                .tabItem { Label("Bewerken", systemImage: "slider.horizontal.3") }
-                .tag(0)
-            libraryTab
-                .tabItem { Label("Bibliotheek", systemImage: "folder.fill") }
-                .tag(1)
-            recentTab
-                .tabItem { Label("Recent", systemImage: "clock.arrow.circlepath") }
-                .tag(2)
-            settingsTab
-                .tabItem { Label("Instellingen", systemImage: "gearshape.fill") }
-                .tag(3)
+            ForEach(tabOrder, id: \.self) { tabID in
+                tabContent(tabID)
+                    .tabItem {
+                        let info = Self.tabInfo.first { $0.id == tabID }
+                        Label(info?.title ?? tabID, systemImage: info?.icon ?? "circle")
+                    }
+                    .tag(tabID)
+            }
         }
         .preferredColorScheme(
             appearanceMode == "dag" ? .light
                 : appearanceMode == "nacht" ? .dark
                 : nil
         )
-        .tint(.primary)
+        .environment(\.appTheme, themeEnv)
+        .tint(accent)
         .toolbarBackground(
-            colorScheme == .dark ? Color.black.opacity(0.88) : Color.white.opacity(0.88),
+            colorScheme == .dark
+                ? themeEnv.theme.backgroundBottomDark.opacity(0.92)
+                : themeEnv.theme.backgroundTopLight.opacity(0.92),
             for: .tabBar
         )
         .onAppear { refreshCoverCache() }
@@ -143,7 +178,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Text("Aman Muziek Editor · versie 4.0")
+                    Text("Aman Muziek Editor · versie 5.0")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
@@ -159,11 +194,24 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func tabContent(_ tabID: String) -> some View {
+        switch tabID {
+        case "bibliotheek": libraryTab
+        case "player": playerTab
+        case "instellingen": settingsTab
+        default: editTab
+        }
+    }
+
     private var libraryTab: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    LibraryCard(model: model, mode: .library)
+                    LibraryCard(model: model, mode: .library) { item in
+                        model.playInPlayer(item, queue: model.playerItems)
+                        selectedTab = "player"
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
@@ -176,11 +224,14 @@ struct ContentView: View {
         }
     }
 
-    private var recentTab: some View {
+    private var playerTab: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    LibraryCard(model: model, mode: .recent)
+                    PlayerView(model: model) { item in
+                        model.editLibraryItem(item)
+                        selectedTab = "bewerken"
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
@@ -188,33 +239,30 @@ struct ContentView: View {
             }
             .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
-            .navigationTitle("Recent")
+            .navigationTitle("Player")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
 
-    // MARK: - Achtergrond (vast, wit/zwart, geen animatie)
+    // MARK: - Achtergrond (vast, themakleuren, geen animatie)
 
-    /// Statische achtergrond zonder bewegende of geblurde vormen:
-    /// dag = alleen wit/lichtgrijs, nacht = zwart/donkergrijs.
-    /// Niets beweegt hier, dus het scherm blijft vast op zijn plek
-    /// en kost geen frames.
+    /// Statische achtergrond in de kleuren van het gekozen thema,
+    /// zonder bewegende of geblurde vormen. Niets beweegt hier, dus
+    /// het scherm blijft vast op zijn plek en kost geen frames.
     private var appBackground: some View {
         ZStack {
             if liquidGlassOn {
                 LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color.black, Color(white: 0.10)]
-                        : [Color.white, Color(white: 0.93)],
+                    colors: themeEnv.theme.backgroundColors(dark: colorScheme == .dark),
                     startPoint: .top, endPoint: .bottom
                 )
                 if coverGlowOn {
-                    // Neutrale, vaste gloed (wit in dag, grijs in
-                    // nacht) in plaats van hoeskleuren.
+                    // Zachte, vaste gloed in de accentkleur bovenaan.
                     RadialGradient(
                         colors: [
-                            (colorScheme == .dark ? Color.white : Color.black)
-                                .opacity(colorScheme == .dark ? 0.10 : 0.05),
+                            accent.opacity(
+                                (colorScheme == .dark ? 0.22 : 0.16) * themeEnv.intensity
+                            ),
                             Color.clear
                         ],
                         center: .top, startRadius: 30, endRadius: 420
@@ -258,16 +306,92 @@ struct ContentView: View {
                         Toggle("Liquid glass", isOn: $liquidGlassOn)
                             .font(.subheadline)
                         Text(liquidGlassOn
-                             ? "Panelen en onderbalk zijn van wit of zwart glas, met een duidelijke rand."
+                             ? "Panelen en onderbalk zijn van gekleurd glas in je thema, met een duidelijke rand."
                              : "Panelen en onderbalk zijn vaste, ondoorzichtige vlakken.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Thema")
+                                .font(.subheadline)
+                            LazyVGrid(
+                                columns: [GridItem(.flexible()), GridItem(.flexible())],
+                                spacing: 10
+                            ) {
+                                ForEach(AppThemes.all) { theme in
+                                    themeCard(theme)
+                                }
+                            }
+                            Text("Kies een thema met eigen kleuren. Elk thema heeft een dag- en nachtversie en werkt met liquid glass aan of uit.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Kleursterkte")
+                                .font(.subheadline)
+                            GlassSegmented(
+                                options: [("zacht", "Zacht"), ("normaal", "Normaal"), ("fel", "Fel")],
+                                selection: $colorIntensityRaw
+                            )
+                        }
                         Toggle("Zachte gloed in achtergrond", isOn: $coverGlowOn)
+                            .font(.subheadline)
+                        Toggle("Golfvorm tonen bij afspelen", isOn: $showWaveform)
                             .font(.subheadline)
                         Toggle("Trillingen bij knoppen", isOn: $hapticsOn)
                             .font(.subheadline)
                         Toggle("Animaties verminderen", isOn: $reduceAnimations)
                             .font(.subheadline)
+                    }
+
+                    card {
+                        sectionTitle("Onderbalk", systemImage: "rectangle.bottomthird.inset.filled")
+                        Text("Sleep de opties met het handvat rechts in de volgorde die jij mooi vindt, bijvoorbeeld Bewerken op de plaats van Bibliotheek. De onderbalk verandert meteen mee.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        List {
+                            ForEach(tabOrder, id: \.self) { tabID in
+                                let info = Self.tabInfo.first { $0.id == tabID }
+                                HStack(spacing: 12) {
+                                    Image(systemName: info?.icon ?? "circle")
+                                        .foregroundStyle(accent)
+                                        .frame(width: 28)
+                                    Text(info?.title ?? tabID)
+                                        .font(.subheadline)
+                                    Spacer()
+                                    if selectedTab == tabID {
+                                        Text("Nu open")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(accent.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(accent)
+                                    }
+                                }
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4))
+                            }
+                            .onMove { source, destination in
+                                var order = tabOrder
+                                order.move(fromOffsets: source, toOffset: destination)
+                                tabOrderRaw = order.joined(separator: ",")
+                                if hapticsOn {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                            }
+                        }
+                        .listStyle(.plain)
+                        .scrollDisabled(true)
+                        .frame(height: CGFloat(tabOrder.count) * 52)
+                        .environment(\.editMode, .constant(.active))
+                        Button {
+                            tabOrderRaw = Self.defaultTabOrder
+                        } label: {
+                            Label("Standaardvolgorde herstellen", systemImage: "arrow.counterclockwise")
+                        }
+                        .disabled(tabOrderRaw == Self.defaultTabOrder)
+                        Text("Standaard: Bewerken · Bibliotheek · Player · Instellingen.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     card {
@@ -329,6 +453,14 @@ struct ContentView: View {
                         }
                         .font(.subheadline)
                         HStack {
+                            Text("Player (\(model.playerItemCount) nummers)")
+                            Spacer()
+                            Text(FileSizeFormat.text(bytes: model.playerStorageBytes))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        HStack {
                             Text("Map Bewerkt")
                             Spacer()
                             Text(FileSizeFormat.text(bytes: storageEdited))
@@ -364,7 +496,7 @@ struct ContentView: View {
                     }
 
                     VStack(spacing: 2) {
-                        Text("Aman Muziek Editor · versie 4.0")
+                        Text("Aman Muziek Editor · versie 5.0")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Text("@Aman 👑")
@@ -392,6 +524,10 @@ struct ContentView: View {
                     model.mp3Bitrate = 320
                     model.skipSeconds = 10
                     appearanceMode = "automatisch"
+                    themeID = AppThemes.defaultID
+                    colorIntensityRaw = "normaal"
+                    tabOrderRaw = Self.defaultTabOrder
+                    showWaveform = true
                     hapticsOn = true
                     liquidGlassOn = true
                     coverGlowOn = true
@@ -500,13 +636,14 @@ struct ContentView: View {
                 }
                 .accessibilityLabel("\(Int(model.skipSeconds)) seconden terug")
                 Button {
-                    model.togglePlayPause()
+                    model.editorTogglePlayPause()
                     if hapticsOn {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
                 } label: {
                     Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 62))
+                        .foregroundStyle(accent)
                         .contentTransition(.symbolEffect(.replace))
                         .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.20), radius: 8, y: 4)
                 }
@@ -663,10 +800,10 @@ struct ContentView: View {
                 )
                 Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                     .font(.subheadline)
-                    .tint(.primary)
+                    .tint(accent)
                 Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
                     .font(.subheadline)
-                    .tint(.primary)
+                    .tint(accent)
                 Text(model.hearOriginal
                      ? "Je hoort nu het origineel, zonder bewerking."
                      : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
@@ -842,9 +979,10 @@ struct ContentView: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 20).strokeBorder(
                             LinearGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.14)]
-                                    : [Color.white, Color.black.opacity(0.16)],
+                                colors: [
+                                    accent.opacity(0.55 * themeEnv.intensity),
+                                    accent.opacity(0.15 * themeEnv.intensity)
+                                ],
                                 startPoint: .top, endPoint: .bottom
                             ),
                             lineWidth: 1.2
@@ -855,7 +993,7 @@ struct ContentView: View {
                     .fill(Color(.systemBackground))
                     .overlay {
                         RoundedRectangle(cornerRadius: 20).strokeBorder(
-                            Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.14),
+                            accent.opacity(0.35),
                             lineWidth: 1
                         )
                     }
@@ -870,8 +1008,71 @@ struct ContentView: View {
     }
 
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.headline)
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .foregroundStyle(accent)
+            Text(title)
+                .font(.headline)
+        }
+    }
+
+    /// Themakaart met kleurstaaltjes om uit te kiezen.
+    private func themeCard(_ theme: AppTheme) -> some View {
+        let selected = themeID == theme.id
+        return Button {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                themeID = theme.id
+            }
+            if hapticsOn {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: -8) {
+                    ForEach(Array(theme.swatches.enumerated()), id: \.offset) { _, color in
+                        Circle()
+                            .fill(color)
+                            .frame(width: 30, height: 30)
+                            .overlay {
+                                Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                            }
+                    }
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(theme.accentColor(dark: colorScheme == .dark))
+                            .font(.title3)
+                    }
+                }
+                Text(theme.name)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(
+                        LinearGradient(
+                            colors: theme.backgroundColors(dark: colorScheme == .dark),
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16).strokeBorder(
+                            selected
+                                ? theme.accentColor(dark: colorScheme == .dark)
+                                : Color.primary.opacity(0.12),
+                            lineWidth: selected ? 2.5 : 1
+                        )
+                    }
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.12), radius: 8, y: 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Thema \(theme.name)\(selected ? ", gekozen" : "")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func metadataField(label: String, text: Binding<String>) -> some View {
@@ -943,11 +1144,18 @@ struct SectionHeader: View {
     @Binding var expanded: Bool
     var toggle: Binding<Bool>? = nil
     var reset: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     var body: some View {
         HStack(spacing: 10) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(accent)
+                Text(title)
+                    .font(.headline)
+            }
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
             } label: {
@@ -961,7 +1169,7 @@ struct SectionHeader: View {
             if let toggle {
                 Toggle("", isOn: toggle)
                     .labelsHidden()
-                    .tint(.primary)
+                    .tint(accent)
                     .accessibilityLabel("\(title) aan of uit")
             }
             Button {
@@ -997,6 +1205,9 @@ struct FineSlider: View {
 
     @State private var showInput = false
     @State private var inputText = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }""
 
     var body: some View {
         VStack(spacing: 2) {
@@ -1014,7 +1225,8 @@ struct FineSlider: View {
                         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: valueText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.09), in: Capsule())
+                        .foregroundStyle(accent)
+                        .background(accent.opacity(0.14), in: Capsule())
                 }
                 .accessibilityLabel("\(label) is \(valueText). Tik om exact in te stellen")
             }
@@ -1023,7 +1235,7 @@ struct FineSlider: View {
                     stepBy(-step)
                 }
                 Slider(value: $value, in: range, step: step)
-                    .tint(.primary)
+                    .tint(accent)
                 StepButton(systemName: "plus", accessibilityLabel: "\(label) verhogen") {
                     stepBy(step)
                 }
@@ -1128,6 +1340,9 @@ struct StepButton: View {
 struct EQBandColumn: View {
     let label: String
     @Binding var value: Double
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -1140,7 +1355,7 @@ struct EQBandColumn: View {
                 stepBand(by: 0.5)
             }
             Slider(value: $value, in: -12...12, step: 0.5)
-                .tint(.primary)
+                .tint(accent)
                 .rotationEffect(.degrees(-90))
                 .frame(width: 150, height: 30)
                 .frame(width: 32, height: 150)
@@ -1202,6 +1417,8 @@ struct GlassSegmented: View {
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
     @AppStorage("animatiesVerminderen") private var reduceAnimations = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1214,7 +1431,7 @@ struct GlassSegmented: View {
                     Text(option.label)
                         .font(.subheadline.weight(selection == option.value ? .semibold : .regular))
                         .foregroundStyle(selection == option.value
-                                         ? Color(.systemBackground)
+                                         ? themeEnv.onAccent(dark: colorScheme == .dark)
                                          : Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -1223,14 +1440,22 @@ struct GlassSegmented: View {
                         .background {
                             if selection == option.value {
                                 Capsule()
-                                    .fill(Color.primary)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                accent,
+                                                themeEnv.secondary(dark: colorScheme == .dark)
+                                            ],
+                                            startPoint: .leading, endPoint: .trailing
+                                        )
+                                    )
                                     .overlay {
                                         Capsule().strokeBorder(
-                                            Color(.systemBackground).opacity(0.35),
+                                            Color.white.opacity(0.35),
                                             lineWidth: 1
                                         )
                                     }
-                                    .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                                    .shadow(color: accent.opacity(0.4), radius: 6, y: 2)
                                     .matchedGeometryEffect(id: "selectiepil", in: pillNamespace)
                             }
                         }
@@ -1250,7 +1475,7 @@ struct GlassSegmented: View {
                       : Color(.tertiarySystemBackground))
                 .overlay {
                     Capsule().strokeBorder(
-                        Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.12),
+                        accent.opacity(0.30),
                         lineWidth: 1
                     )
                 }
@@ -1260,14 +1485,15 @@ struct GlassSegmented: View {
 
 // MARK: - Golfvorm-speler
 
-/// Golfvorm in zwart/wit-grijs; het gespeelde deel is vol
-/// zwart (dag) of wit (nacht). Eén Canvas-tekening die exact
+/// Golfvorm in de themakleuren; het gespeelde deel is de
+/// accentkleur. Eén Canvas-tekening die exact
 /// binnen de beschikbare breedte blijft en goedkoop hertekent.
 struct WaveformView: View {
     let peaks: [Float]
     let progress: Double
     var onScrub: (_ fraction: Double, _ finished: Bool) -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
 
     var body: some View {
         GeometryReader { geometry in
@@ -1281,8 +1507,8 @@ struct WaveformView: View {
                     (size.width - spacing * CGFloat(peaks.count - 1))
                         / CGFloat(peaks.count)
                 )
-                let played = colorScheme == .dark ? Color.white : Color.black
-                let rest = Color.primary.opacity(0.28)
+                let played = themeEnv.accent(dark: colorScheme == .dark)
+                let rest = themeEnv.secondary(dark: colorScheme == .dark).opacity(0.35)
                 for (index, peak) in peaks.enumerated() {
                     let fraction = Double(index) / Double(peaks.count)
                     let barHeight = max(4, CGFloat(peak) * size.height)
@@ -1329,6 +1555,10 @@ struct PlayerProgressView: View {
     @ObservedObject var clock: PlaybackClock
     @State private var scrubbing = false
     @State private var scrubTime: Double = 0
+    @AppStorage("golfvormTonen") private var showWaveform = true
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -1341,7 +1571,7 @@ struct PlayerProgressView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            if model.waveformPeaks.isEmpty {
+            if model.waveformPeaks.isEmpty || !showWaveform {
                 Slider(
                     value: Binding(
                         get: { scrubbing ? scrubTime : clock.currentTime },
@@ -1356,7 +1586,7 @@ struct PlayerProgressView: View {
                         model.seek(to: scrubTime)
                     }
                 }
-                .tint(.primary)
+                .tint(accent)
             } else {
                 WaveformView(
                     peaks: model.waveformPeaks,
@@ -1388,16 +1618,21 @@ struct PlayerProgressView: View {
 struct ProgressRing: View {
     @State private var spinning = false
     @AppStorage("animatiesVerminderen") private var reduceAnimations = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.18), lineWidth: 4)
+                .stroke(themeEnv.accent(dark: colorScheme == .dark).opacity(0.18), lineWidth: 4)
             Circle()
                 .trim(from: 0, to: 0.72)
                 .stroke(
                     LinearGradient(
-                        colors: [Color.primary.opacity(0.45), Color.primary],
+                        colors: [
+                            themeEnv.secondary(dark: colorScheme == .dark),
+                            themeEnv.accent(dark: colorScheme == .dark)
+                        ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),

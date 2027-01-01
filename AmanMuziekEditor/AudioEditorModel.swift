@@ -125,6 +125,33 @@ final class AudioEditorModel: ObservableObject {
     private(set) var currentItemID: UUID?
     private(set) var currentSourceItemID: UUID?
 
+    // Player: één gedeelde audioketen met Bewerken. De modus bepaalt
+    // welke instellingen gelden (Player = neutraal + eigen volume),
+    // zodat er nooit dubbele audio speelt.
+    enum PlaybackMode { case editor, player }
+    enum RepeatMode: String { case off, all, one }
+    @Published private(set) var playbackMode: PlaybackMode = .editor
+    @Published private(set) var currentPlayerItemID: UUID?
+    @Published var shuffleOn: Bool = false {
+        didSet { UserDefaults.standard.set(shuffleOn, forKey: "playerShuffle") }
+    }
+    @Published var repeatMode: RepeatMode = .off {
+        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "playerHerhalen") }
+    }
+    /// Volume in de Player (0...1), los van het bewerkvolume.
+    @Published var playerVolume: Double = 1.0 {
+        didSet {
+            UserDefaults.standard.set(playerVolume, forKey: "playerVolume")
+            applySettings()
+        }
+    }
+    /// Voortgang bij het toevoegen van meerdere nummers aan de Player.
+    @Published private(set) var isAddingToPlayer: Bool = false
+    @Published private(set) var playerAddDone: Int = 0
+    @Published private(set) var playerAddTotal: Int = 0
+    /// Wachtrij van de Player (item-id's in afspeelvolgorde).
+    private var playerQueue: [UUID] = []
+
     // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
     @Published var metaTitle: String = "" { didSet { scheduleNowPlayingUpdate() } }
     @Published var metaArtist: String = "" { didSet { scheduleNowPlayingUpdate() } }
@@ -227,6 +254,14 @@ final class AudioEditorModel: ObservableObject {
             let skip = defaults.double(forKey: "stapSeconden")
             if [5.0, 10.0, 15.0, 30.0].contains(skip) { skipSeconds = skip }
         }
+        if defaults.object(forKey: "playerVolume") != nil {
+            playerVolume = min(1, max(0, defaults.double(forKey: "playerVolume")))
+        }
+        shuffleOn = defaults.bool(forKey: "playerShuffle")
+        if let raw = defaults.string(forKey: "playerHerhalen"),
+           let mode = RepeatMode(rawValue: raw) {
+            repeatMode = mode
+        }
     }
 
     var hasFile: Bool { fileURL != nil }
@@ -266,6 +301,8 @@ final class AudioEditorModel: ObservableObject {
     private func startImport(sourceURL: URL, displayName: String,
                              securityScoped: Bool, deleteSourceAfter: Bool) {
         guard !isImporting, !isExporting else { return }
+        playbackMode = .editor
+        currentPlayerItemID = nil
         isImporting = true
         statusMessage = "Muziek laden…"
         importGeneration += 1
@@ -447,6 +484,17 @@ final class AudioEditorModel: ObservableObject {
         }
     }
 
+    /// Afspelen vanuit Bewerken: bewerkingen gelden weer.
+    func editorTogglePlayPause() {
+        if playbackMode != .editor {
+            playbackMode = .editor
+            currentPlayerItemID = nil
+            applySettings()
+            updateNowPlaying()
+        }
+        togglePlayPause()
+    }
+
     func play() {
         guard audioFile != nil else { return }
         if currentTime >= duration - 0.05 {
@@ -527,6 +575,16 @@ final class AudioEditorModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.scheduleGeneration == generation else { return }
+                if self.playbackMode == .player {
+                    // Einde van het nummer: herhaal of ga door naar
+                    // het volgende nummer in de wachtrij.
+                    if self.repeatMode == .one {
+                        self.seek(to: 0)
+                        self.play()
+                        return
+                    }
+                    if self.advancePlayer(auto: true) { return }
+                }
                 self.isPlaying = false
                 self.currentTime = self.duration
                 self.stopTimer()
@@ -564,13 +622,24 @@ final class AudioEditorModel: ObservableObject {
 
     /// Doelwaarden voor de audioketen (A/B: origineel = neutraal,
     /// EQ uit = alle banden vlak).
-    private var targetTempo: Double { hearOriginal ? 1.0 : tempo }
-    private var targetPitch: Double { hearOriginal ? 0 : pitchSemitones }
+    private var targetTempo: Double {
+        playbackMode == .player || hearOriginal ? 1.0 : tempo
+    }
+    private var targetPitch: Double {
+        playbackMode == .player || hearOriginal ? 0 : pitchSemitones
+    }
     private var targetEQGains: [Double] {
-        if hearOriginal || !eqEnabled { return EQBands.zeros }
+        if playbackMode == .player || hearOriginal || !eqEnabled { return EQBands.zeros }
         return EQBands.migrated(eqGains)
     }
-    private var targetVolume: Double { hearOriginal ? 1.0 : volume }
+    private var targetVolume: Double {
+        if playbackMode == .player { return playerVolume }
+        return hearOriginal ? 1.0 : volume
+    }
+    /// Snelheid voor Now Playing (Player speelt altijd op 100%).
+    private var effectiveRate: Double {
+        playbackMode == .player || hearOriginal ? 1.0 : tempo
+    }
 
     private func applySettings() {
         updateNowPlayingRate()
@@ -813,6 +882,16 @@ final class AudioEditorModel: ObservableObject {
             }
             return .success
         }
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.playerNext() }
+            return .success
+        }
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.playerPrevious() }
+            return .success
+        }
         center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else {
@@ -861,8 +940,8 @@ final class AudioEditorModel: ObservableObject {
         }
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? (hearOriginal ? 1.0 : tempo) : 0.0
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = hearOriginal ? 1.0 : tempo
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? effectiveRate : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = effectiveRate
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -876,8 +955,8 @@ final class AudioEditorModel: ObservableObject {
         guard hasFile, isPlaying,
               var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-        info[MPNowPlayingInfoPropertyPlaybackRate] = hearOriginal ? 1.0 : tempo
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = hearOriginal ? 1.0 : tempo
+        info[MPNowPlayingInfoPropertyPlaybackRate] = effectiveRate
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = effectiveRate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -944,29 +1023,18 @@ final class AudioEditorModel: ObservableObject {
         return item
     }
 
-    /// Open een item om af te spelen zoals het is (geen extra bewerking).
+    /// Open een item om af te spelen zoals het is (geen extra
+    /// bewerking), in de Player met alleen dit nummer in de wachtrij.
     func playLibraryItem(_ item: LibraryItem) {
-        guard let url = LibraryStore.fileURL(for: item) else { return }
-        do {
-            try load(url: url, displayName: item.title)
-            currentItemID = item.id
-            currentSourceItemID = item.kind == .original ? item.id : item.sourceItemID
-            tempo = 1; pitchSemitones = 0; eqGains = EQBands.zeros; eqEnabled = true; volume = 1
-            hearOriginal = false
-            metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
-            coverJPEGData = LibraryStore.coverURL(for: item).flatMap { try? Data(contentsOf: $0) }
-            markOpened(item.id)
-            UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
-            play()
-        } catch {
-            errorMessage = "Dit nummer kon niet worden geopend.\n\n(\(error.localizedDescription))"
-        }
+        playInPlayer(item, queue: [item])
     }
 
     /// Open een item om opnieuw te bewerken: bij een bewerkte versie
     /// wordt het origineel geladen met de bewaarde instellingen,
     /// zodat de bewerking niet dubbel wordt toegepast.
     func editLibraryItem(_ item: LibraryItem) {
+        playbackMode = .editor
+        currentPlayerItemID = nil
         let sourceItem = item.kind == .edited
             ? libraryItems.first(where: { $0.id == item.sourceItemID })
             : item
@@ -1018,6 +1086,8 @@ final class AudioEditorModel: ObservableObject {
     func deleteLibraryItem(_ item: LibraryItem) {
         LibraryStore.deleteFiles(for: item)
         libraryItems.removeAll { $0.id == item.id }
+        playerQueue.removeAll { $0 == item.id }
+        if currentPlayerItemID == item.id { currentPlayerItemID = nil }
         persistLibrary()
         if currentItemID == item.id || currentSourceItemID == item.id {
             clearEditor()
@@ -1030,6 +1100,10 @@ final class AudioEditorModel: ObservableObject {
         let doomed = libraryItems.filter { $0.kind == kind }
         for item in doomed { LibraryStore.deleteFiles(for: item) }
         libraryItems.removeAll { $0.kind == kind }
+        playerQueue.removeAll { id in doomed.contains { $0.id == id } }
+        if let currentPlayerItemID, doomed.contains(where: { $0.id == currentPlayerItemID }) {
+            self.currentPlayerItemID = nil
+        }
         persistLibrary()
         if let currentItemID,
            doomed.contains(where: { $0.id == currentItemID || $0.id == currentSourceItemID }) {
@@ -1062,6 +1136,7 @@ final class AudioEditorModel: ObservableObject {
         currentFileSize = 0
         currentItemID = nil
         currentSourceItemID = nil
+        currentPlayerItemID = nil
         waveformPeaks = []
         UserDefaults.standard.removeObject(forKey: "huidigItem")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -1071,6 +1146,13 @@ final class AudioEditorModel: ObservableObject {
     /// (wordt in de UI alleen als MB/KB getoond).
     func storageBytes(for kind: LibraryItem.Kind) -> Int64 {
         libraryItems.filter { $0.kind == kind }
+            .reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
+    }
+
+    /// Aantal nummers in de Player en hun totale grootte.
+    var playerItemCount: Int { libraryItems.filter { $0.inPlayer }.count }
+    var playerStorageBytes: Int64 {
+        libraryItems.filter { $0.inPlayer }
             .reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
     }
 
@@ -1130,6 +1212,305 @@ final class AudioEditorModel: ObservableObject {
             tagBytes += 10 + 1 + 10 + 1 + 1 + 1 + Int64(cover.count)
         }
         return audioBytes + tagBytes
+    }
+
+    // MARK: - Player (afspeellijst met volgende/vorige)
+
+    /// Alle nummers die in de Player staan (Origineel + Bewerkt).
+    var playerItems: [LibraryItem] {
+        libraryItems.filter { $0.inPlayer }
+    }
+
+    /// Speel een nummer in de Player met de gegeven wachtrij
+    /// (bijv. de zichtbare lijst), zodat volgende/vorige werken.
+    func playInPlayer(_ item: LibraryItem, queue: [LibraryItem]) {
+        playerQueue = queue.map { $0.id }
+        if !playerQueue.contains(item.id) { playerQueue.append(item.id) }
+        loadPlayerItem(item, autoplay: true)
+    }
+
+    /// Alles spelen: wachtrij = de zichtbare lijst; bij shuffle
+    /// begint hij op een willekeurig nummer.
+    func playAllInPlayer(_ items: [LibraryItem]) {
+        guard !items.isEmpty else { return }
+        playerQueue = items.map { $0.id }
+        let first = shuffleOn ? items.randomElement()! : items[0]
+        loadPlayerItem(first, autoplay: true)
+    }
+
+    func playerTogglePlayPause() {
+        if playbackMode != .player {
+            // Er speelt (of staat) iets uit Bewerken: neem het over
+            // in de Player als het een bibliotheeknummer is.
+            if let currentItemID,
+               let item = libraryItems.first(where: { $0.id == currentItemID }) {
+                playInPlayer(item, queue: playerItems)
+                return
+            }
+            return
+        }
+        togglePlayPause()
+    }
+
+    func playerNext() {
+        guard playbackMode == .player else {
+            if let first = playerItems.first {
+                playInPlayer(first, queue: playerItems)
+            }
+            return
+        }
+        _ = advancePlayer(auto: false)
+    }
+
+    func playerPrevious() {
+        guard playbackMode == .player, let currentPlayerItemID else { return }
+        // Standaard gedrag: na 3 seconden eerst naar het begin,
+        // daarvoor naar het vorige nummer.
+        if currentTime > 3 {
+            seek(to: 0)
+            if !isPlaying { play() }
+            return
+        }
+        let queue = validPlayerQueue()
+        guard let index = queue.firstIndex(of: currentPlayerItemID) else { return }
+        let previousIndex = index - 1
+        if previousIndex >= 0,
+           let item = libraryItems.first(where: { $0.id == queue[previousIndex] }) {
+            loadPlayerItem(item, autoplay: true)
+        } else if repeatMode == .all, let lastID = queue.last,
+                  let item = libraryItems.first(where: { $0.id == lastID }) {
+            loadPlayerItem(item, autoplay: true)
+        } else {
+            seek(to: 0)
+        }
+    }
+
+    /// Ga naar het volgende nummer. Geeft false als de lijst op is
+    /// (en herhalen uit staat), zodat de aanroeper netjes stopt.
+    @discardableResult
+    private func advancePlayer(auto: Bool) -> Bool {
+        let queue = validPlayerQueue()
+        guard !queue.isEmpty else { return false }
+        guard let currentPlayerItemID,
+              let index = queue.firstIndex(of: currentPlayerItemID) else {
+            if let first = libraryItems.first(where: { $0.id == queue[0] }) {
+                loadPlayerItem(first, autoplay: true)
+                return true
+            }
+            return false
+        }
+        if shuffleOn, queue.count > 1 {
+            var nextID = queue.randomElement()!
+            while nextID == currentPlayerItemID {
+                nextID = queue.randomElement()!
+            }
+            if let item = libraryItems.first(where: { $0.id == nextID }) {
+                loadPlayerItem(item, autoplay: true)
+                return true
+            }
+            return false
+        }
+        let nextIndex = index + 1
+        if nextIndex < queue.count,
+           let item = libraryItems.first(where: { $0.id == queue[nextIndex] }) {
+            loadPlayerItem(item, autoplay: true)
+            return true
+        }
+        if repeatMode == .all || !auto,
+           let item = libraryItems.first(where: { $0.id == queue[0] }) {
+            // Handmatig volgende aan het einde springt terug naar
+            // het begin; automatisch alleen met herhalen aan.
+            if repeatMode == .all || !auto {
+                loadPlayerItem(item, autoplay: true)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Wachtrij zonder verwijderde/verborgen nummers.
+    private func validPlayerQueue() -> [UUID] {
+        let valid = playerQueue.filter { id in
+            libraryItems.contains { $0.id == id && $0.inPlayer }
+        }
+        return valid.isEmpty ? playerItems.map { $0.id } : valid
+    }
+
+    private func loadPlayerItem(_ item: LibraryItem, autoplay: Bool) {
+        guard let url = LibraryStore.fileURL(for: item) else { return }
+        do {
+            playbackMode = .player
+            try load(url: url, displayName: item.title)
+            currentItemID = item.id
+            currentSourceItemID = item.kind == .original ? item.id : item.sourceItemID
+            currentPlayerItemID = item.id
+            hearOriginal = false
+            metaTitle = item.title
+            metaArtist = item.artist
+            metaAlbum = item.album
+            coverJPEGData = LibraryStore.coverURL(for: item).flatMap { try? Data(contentsOf: $0) }
+            if let index = libraryItems.firstIndex(where: { $0.id == item.id }),
+               libraryItems[index].duration <= 0 {
+                libraryItems[index].duration = duration
+                persistLibrary()
+            }
+            markOpened(item.id)
+            UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
+            applySettings()
+            updateNowPlaying()
+            if autoplay { play() }
+        } catch {
+            errorMessage = "“\(item.title)” kon niet worden afgespeeld.\n\n(\(error.localizedDescription))"
+        }
+    }
+
+    /// Alleen uit de Player-lijst halen; het bestand blijft in de
+    /// Bibliotheek (Origineel/Bewerkt) staan.
+    func removeFromPlayer(_ item: LibraryItem) {
+        if let index = libraryItems.firstIndex(where: { $0.id == item.id }) {
+            libraryItems[index].inPlayer = false
+            persistLibrary()
+        }
+        playerQueue.removeAll { $0 == item.id }
+        if currentPlayerItemID == item.id {
+            pause()
+            currentPlayerItemID = nil
+        }
+        statusMessage = "“\(item.title)” is uit de Player verwijderd. Het staat nog in de Bibliotheek."
+    }
+
+    /// Voeg meerdere bestanden toe aan de Player (uit Bestanden of
+    /// Foto's). Het originele bestand blijft gecomprimeerd bewaard
+    /// (MP3/M4A/FLAC …), zodat al je muziek geen enorme WAV's wordt;
+    /// alleen als iOS het niet direct kan afspelen (bijv. geluid uit
+    /// een video) wordt het omgezet. Dubbele nummers (zelfde naam +
+    /// grootte) worden overgeslagen en gemeld.
+    func addFilesToPlayer(_ files: [(url: URL, displayName: String)]) {
+        guard !files.isEmpty, !isAddingToPlayer else { return }
+        isAddingToPlayer = true
+        playerAddDone = 0
+        playerAddTotal = files.count
+        statusMessage = "Muziek toevoegen aan de Player…"
+
+        Task {
+            var added = 0
+            var skippedDuplicates = 0
+            var failures: [String] = []
+            for file in files {
+                do {
+                    let outcome = try await addOneFileToPlayer(
+                        copiedURL: file.url, displayName: file.displayName
+                    )
+                    switch outcome {
+                    case .added: added += 1
+                    case .duplicate: skippedDuplicates += 1
+                    }
+                } catch {
+                    failures.append("• \(file.displayName): \(error.localizedDescription)")
+                }
+                playerAddDone += 1
+            }
+            isAddingToPlayer = false
+            var parts: [String] = []
+            if added > 0 {
+                parts.append(added == 1
+                    ? "1 nummer toegevoegd aan de Player."
+                    : "\(added) nummers toegevoegd aan de Player.")
+            }
+            if skippedDuplicates > 0 {
+                parts.append(skippedDuplicates == 1
+                    ? "1 nummer stond er al in en is overgeslagen."
+                    : "\(skippedDuplicates) nummers stonden er al in en zijn overgeslagen.")
+            }
+            if !failures.isEmpty {
+                parts.append("Niet gelukt:\n" + failures.joined(separator: "\n"))
+            }
+            statusMessage = parts.joined(separator: " ")
+            if added == 0, skippedDuplicates == 0, !failures.isEmpty {
+                errorMessage = "Geen muziek kunnen toevoegen.\n\n" + failures.joined(separator: "\n")
+                statusMessage = nil
+            }
+        }
+    }
+
+    private enum PlayerAddOutcome { case added, duplicate }
+
+    private func addOneFileToPlayer(copiedURL: URL, displayName: String) async throws -> PlayerAddOutcome {
+        let size = Self.fileSize(of: copiedURL)
+        guard FileManager.default.fileExists(atPath: copiedURL.path), size > 0 else {
+            try? FileManager.default.removeItem(at: copiedURL)
+            throw NSError(domain: "AmanMuziekEditor", code: 20, userInfo: [
+                NSLocalizedDescriptionKey: "bestand is leeg of niet leesbaar"
+            ])
+        }
+        let baseName = (displayName as NSString).deletingPathExtension
+        // Deduplicatie op naam + grootte.
+        let duplicate = libraryItems.first { item in
+            item.kind == .original
+                && item.title.lowercased() == baseName.lowercased()
+                && LibraryStore.fileSize(for: item) == size
+        }
+        if let duplicate {
+            try? FileManager.default.removeItem(at: copiedURL)
+            if !duplicate.inPlayer,
+               let index = libraryItems.firstIndex(where: { $0.id == duplicate.id }) {
+                libraryItems[index].inPlayer = true
+                persistLibrary()
+                return .added
+            }
+            return .duplicate
+        }
+
+        let metadata = await AudioImporter.readMetadata(sourceURL: copiedURL)
+        let id = UUID()
+        let dir = try LibraryStore.folder(for: .original)
+        let safeBase = AudioExporter.sanitizedFileName(baseName)
+        var ext = copiedURL.pathExtension.lowercased()
+        var durationSeconds: Double = 0
+        var storedURL: URL
+
+        if let audioFile = try? AVAudioFile(forReading: copiedURL), audioFile.length > 0 {
+            // Direct afspeelbaar: origineel gecomprimeerd bewaren.
+            durationSeconds = Double(audioFile.length) / audioFile.processingFormat.sampleRate
+            if ext.isEmpty { ext = "mp3" }
+            let fileName = LibraryStore.uniqueFileName(base: safeBase, ext: ext, in: dir)
+            storedURL = dir.appendingPathComponent(fileName)
+            try FileManager.default.moveItem(at: copiedURL, to: storedURL)
+        } else {
+            // Video/container of onbekend formaat: geluid eruit halen
+            // naar WAV (zoals de editor-import), kopie daarna weg.
+            let normalized = try await AudioImporter.normalize(
+                sourceURL: copiedURL, displayName: displayName
+            )
+            try? FileManager.default.removeItem(at: copiedURL)
+            if let audioFile = try? AVAudioFile(forReading: normalized) {
+                durationSeconds = Double(audioFile.length) / audioFile.processingFormat.sampleRate
+            }
+            ext = "wav"
+            let fileName = LibraryStore.uniqueFileName(base: safeBase, ext: ext, in: dir)
+            storedURL = dir.appendingPathComponent(fileName)
+            try FileManager.default.moveItem(at: normalized, to: storedURL)
+        }
+
+        var coverFileName: String?
+        if let artwork = metadata.artworkData, let image = UIImage(data: artwork),
+           let jpeg = CoverPhotoPicker.jpegData(from: image) {
+            coverFileName = LibraryStore.saveCover(jpeg, itemID: id)
+        }
+        let title = metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = LibraryItem(
+            id: id, kind: .original,
+            title: (title?.isEmpty == false) ? title! : baseName,
+            artist: metadata.artist ?? "", album: metadata.album ?? "",
+            fileName: storedURL.lastPathComponent, coverFileName: coverFileName,
+            duration: durationSeconds, createdAt: Date(), lastOpenedAt: nil,
+            sourceItemID: nil, tempo: 1, pitchSemitones: 0,
+            eqGains: EQBands.zeros, eqEnabled: true, volume: 1,
+            formatLabel: ext.uppercased(), inPlayer: true
+        )
+        libraryItems.append(item)
+        persistLibrary()
+        return .added
     }
 
     // MARK: - Exporteren

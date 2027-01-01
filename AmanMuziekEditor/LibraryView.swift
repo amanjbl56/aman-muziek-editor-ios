@@ -9,6 +9,8 @@ struct LibraryCard: View {
     @ObservedObject var model: AudioEditorModel
     /// .library = mappen Origineel/Bewerkt, .recent = recente lijst.
     var mode: Mode = .library
+    /// Speel dit nummer in de Player (wisselt ook van tabblad).
+    var onPlayInPlayer: ((LibraryItem) -> Void)? = nil
 
     enum Mode {
         case library
@@ -30,6 +32,8 @@ struct LibraryCard: View {
     @State private var confirmClearRecent = false
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     private var visibleItems: [LibraryItem] {
         let items: [LibraryItem]
@@ -53,9 +57,12 @@ struct LibraryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(mode == .recent ? "Recent" : "Bibliotheek",
-                  systemImage: mode == .recent ? "clock.arrow.circlepath" : "folder.fill")
-                .font(.headline)
+            HStack(spacing: 8) {
+                Image(systemName: mode == .recent ? "clock.arrow.circlepath" : "folder.fill")
+                    .foregroundStyle(accent)
+                Text(mode == .recent ? "Recent" : "Bibliotheek")
+                    .font(.headline)
+            }
 
             if mode == .library {
                 GlassSegmented(
@@ -81,12 +88,17 @@ struct LibraryCard: View {
                     row(for: item)
                         .padding(10)
                         .background {
+                            let isCurrent = item.id == model.currentPlayerItemID
                             RoundedRectangle(cornerRadius: 14)
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+                                .fill(isCurrent
+                                      ? accent.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                                      : Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 14).strokeBorder(
-                                        Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                                        lineWidth: 1
+                                        isCurrent
+                                            ? accent.opacity(0.65)
+                                            : Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                                        lineWidth: isCurrent ? 1.5 : 1
                                     )
                                 }
                         }
@@ -122,9 +134,10 @@ struct LibraryCard: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 20).strokeBorder(
                             LinearGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.14)]
-                                    : [Color.white, Color.black.opacity(0.16)],
+                                colors: [
+                                    accent.opacity(0.55 * themeEnv.intensity),
+                                    accent.opacity(0.15 * themeEnv.intensity)
+                                ],
                                 startPoint: .top, endPoint: .bottom
                             ),
                             lineWidth: 1.2
@@ -135,7 +148,7 @@ struct LibraryCard: View {
                     .fill(Color(.systemBackground))
                     .overlay {
                         RoundedRectangle(cornerRadius: 20).strokeBorder(
-                            Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.14),
+                            accent.opacity(0.35),
                             lineWidth: 1
                         )
                     }
@@ -241,8 +254,9 @@ struct LibraryCard: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
-                            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.28), lineWidth: 1) }
+                            .foregroundStyle(accent)
+                            .background(accent.opacity(0.14), in: Capsule())
+                            .overlay { Capsule().strokeBorder(accent.opacity(0.4), lineWidth: 1) }
                     }
                     Text("\(timeString(item.duration)) · \(dateString(item.createdAt))")
                         .font(.caption2)
@@ -255,9 +269,13 @@ struct LibraryCard: View {
             Spacer(minLength: 8)
             Menu {
                 Button {
-                    model.playLibraryItem(item)
+                    if let onPlayInPlayer {
+                        onPlayInPlayer(item)
+                    } else {
+                        model.playLibraryItem(item)
+                    }
                 } label: {
-                    Label("Afspelen", systemImage: "play.fill")
+                    Label("In Player spelen", systemImage: "play.circle.fill")
                 }
                 Button {
                     model.editLibraryItem(item)

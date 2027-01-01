@@ -33,6 +33,9 @@ struct LibraryItem: Codable, Identifiable, Sendable {
     var eqEnabled: Bool = true
     var volume: Double
     var formatLabel: String
+    /// Zichtbaar in de Player-lijst. Uit de Player verwijderen zet
+    /// dit op false; het bestand blijft dan in de Bibliotheek.
+    var inPlayer: Bool = true
 
     /// Labels die de bewerking zichtbaar maken, bijv. "Tempo 150%".
     var badges: [String] {
@@ -232,5 +235,6 @@ extension LibraryItem {
         eqEnabled = try container.decodeIfPresent(Bool.self, forKey: .eqEnabled) ?? true
         volume = try container.decode(Double.self, forKey: .volume)
         formatLabel = try container.decode(String.self, forKey: .formatLabel)
+        inPlayer = try container.decodeIfPresent(Bool.self, forKey: .inPlayer) ?? true
     }
 }

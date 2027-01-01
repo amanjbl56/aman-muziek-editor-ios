@@ -208,3 +208,115 @@ struct DocumentMusicPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+/// Kiezer voor meerdere muziekbestanden tegelijk uit Bestanden
+/// (voor de Player: in één keer al je muziek toevoegen). Zelfde
+/// asCopy-aanpak als de enkele kiezer: iOS kopieert elk gekozen
+/// bestand zelf naar de sandbox.
+struct MultiDocumentMusicPicker: UIViewControllerRepresentable {
+    /// Gekopieerde bestanden + nette namen; leeg = geannuleerd.
+    var onPick: (_ files: [(url: URL, displayName: String)]) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.item],
+            asCopy: true
+        )
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = true
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: ([(url: URL, displayName: String)]) -> Void
+
+        init(onPick: @escaping ([(url: URL, displayName: String)]) -> Void) {
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            onPick(urls.map { (url: $0, displayName: $0.lastPathComponent) })
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick([])
+        }
+    }
+}
+
+/// Kiezer voor meerdere video's uit Foto's (geluid gaat naar de
+/// Player). PHPicker zonder toestemming; elk bestand wordt meteen
+/// naar de sandbox gekopieerd.
+struct MultiPhotoVideoPicker: UIViewControllerRepresentable {
+    var onPick: (_ files: [(url: URL, displayName: String)]) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
+        configuration.filter = .videos
+        configuration.selectionLimit = 0 // onbeperkt
+        configuration.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        private let onPick: ([(url: URL, displayName: String)]) -> Void
+
+        init(onPick: @escaping ([(url: URL, displayName: String)]) -> Void) {
+            self.onPick = onPick
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard !results.isEmpty else {
+                onPick([])
+                return
+            }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var files: [(url: URL, displayName: String)] = []
+            for result in results {
+                let provider = result.itemProvider
+                let typeIdentifier = provider.registeredTypeIdentifiers.first {
+                    UTType($0)?.conforms(to: .movie) == true
+                } ?? UTType.movie.identifier
+                let suggestedName = provider.suggestedName
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                    defer { group.leave() }
+                    guard let url else { return }
+                    let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+                    let baseName = (suggestedName?.isEmpty == false) ? suggestedName! : "Video uit Foto's"
+                    let displayName = (baseName as NSString).pathExtension.isEmpty
+                        ? "\(baseName).\(ext)"
+                        : baseName
+                    let copiedURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("foto-video-\(UUID().uuidString).\(ext)")
+                    if (try? FileManager.default.copyItem(at: url, to: copiedURL)) != nil {
+                        lock.lock()
+                        files.append((url: copiedURL, displayName: displayName))
+                        lock.unlock()
+                    }
+                }
+            }
+            group.notify(queue: .main) { [onPick] in
+                onPick(files)
+            }
+        }
+    }
+}
