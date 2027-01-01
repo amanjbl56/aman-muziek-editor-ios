@@ -113,7 +113,7 @@ struct LibraryCard: View {
                 } label: {
                     Label("Wis recente muziek", systemImage: "trash")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SoftBorderedStyle())
                 .disabled(model.recentItems.isEmpty)
             } else {
                 Button(role: .destructive) {
@@ -121,7 +121,7 @@ struct LibraryCard: View {
                 } label: {
                     Label("Map \(tab.rawValue) leegmaken", systemImage: "trash")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SoftBorderedStyle())
                 .disabled(visibleItems.isEmpty && searchText.isEmpty)
             }
         }

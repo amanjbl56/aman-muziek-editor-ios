@@ -85,6 +85,7 @@ struct ContentView: View {
                     .tag(tabID)
             }
         }
+        .buttonStyle(SoftPressStyle())
         .preferredColorScheme(
             appearanceMode == "dag" ? .light
                 : appearanceMode == "nacht" ? .dark
@@ -417,7 +418,7 @@ struct ContentView: View {
                                 }
                                 .contentShape(RoundedRectangle(cornerRadius: 14))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(SoftPressStyle())
                             .accessibilityLabel("Muziek-loop \(mode.name)\(loopMode == mode ? ", gekozen" : "")")
                             .accessibilityAddTraits(loopMode == mode ? .isSelected : [])
                         }
@@ -660,14 +661,14 @@ struct ContentView: View {
                     Label("Bestanden", systemImage: "folder")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
                 Button {
                     showPhotoPicker = true
                 } label: {
                     Label("Foto's", systemImage: "photo.on.rectangle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
             }
             .disabled(model.isImporting || model.isExporting)
             if model.isImporting {
@@ -948,14 +949,14 @@ struct ContentView: View {
                         Label("Begin = nu", systemImage: "arrow.right.to.line")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SoftBorderedStyle())
                     Button {
                         model.setTrimEnd(model.currentTime)
                     } label: {
                         Label("Einde = nu", systemImage: "arrow.left.to.line")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SoftBorderedStyle())
                 }
                 Button {
                     model.previewTrim()
@@ -963,7 +964,7 @@ struct ContentView: View {
                     Label("Voorbeeld van geknipt deel", systemImage: "play.circle.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
                 Text("Knippen werkt samen met tempo, pitch, equalizer, volume en fades bij het bewaren. Reset (pijl hierboven) maakt het hele nummer weer heel.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -990,7 +991,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(SoftProminentStyle())
         .disabled(model.isImporting || model.isExporting)
     }
 
@@ -1017,14 +1018,14 @@ struct ContentView: View {
                                     Label(model.coverJPEGData == nil ? "Hoesfoto kiezen" : "Andere hoesfoto",
                                           systemImage: "photo")
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(SoftBorderedStyle())
                                 if model.coverJPEGData != nil {
                                     Button(role: .destructive) {
                                         model.coverJPEGData = nil
                                     } label: {
                                         Label("Foto verwijderen", systemImage: "trash")
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(SoftBorderedStyle())
                                 }
                             }
                             Spacer()
@@ -1067,7 +1068,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SoftProminentStyle())
                         .disabled(model.isExporting)
                         Button {
                             model.export(format: defaultFormat == "wav" ? .mp3 : .wav)
@@ -1076,7 +1077,7 @@ struct ContentView: View {
                                   systemImage: "arrow.left.arrow.right")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(SoftBorderedStyle())
                         .disabled(model.isExporting)
                         if model.isExporting {
                             HStack(spacing: 10) {
@@ -1092,7 +1093,7 @@ struct ContentView: View {
                                       systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(SoftBorderedStyle())
                             Text("Exacte grootte: \(FileSizeFormat.text(bytes: model.exportedFileSize)). De versie staat in Bibliotheek → Bewerkt en is via delen ook in Bestanden te zetten.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -1232,7 +1233,7 @@ struct ContentView: View {
             }
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.12), radius: 8, y: 4)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SoftPressStyle())
         .accessibilityLabel("Thema \(theme.name)\(selected ? ", gekozen" : "")")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1273,7 +1274,7 @@ struct ContentView: View {
             }
             if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(SoftBorderedStyle())
         .controlSize(.small)
         .frame(maxWidth: .infinity)
     }
@@ -1465,7 +1466,9 @@ struct StepButton: View {
             .font(.subheadline.weight(.bold))
             .frame(width: size, height: size)
             .background(Color(.tertiarySystemBackground), in: Circle())
-            .opacity(isPressing ? 0.6 : 1)
+            .opacity(isPressing ? 0.75 : 1)
+            .scaleEffect(isPressing ? 0.93 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isPressing)
             .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -1623,7 +1626,7 @@ struct GlassSegmented: View {
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SoftPressStyle())
                 .accessibilityAddTraits(selection == option.value ? .isSelected : [])
             }
         }
@@ -1813,15 +1816,119 @@ struct ProgressRing: View {
     }
 }
 
-// MARK: - Indruk-morph voor glazen knoppen
+// MARK: - Zachte indruk-animatie voor alle knoppen
 
-/// Knop die bij indrukken zacht inkrimpt en terugveert, als een
-/// glazen druppel.
+/// Eén gedeelde, zachte indruk-animatie (liquid-glass gevoel):
+/// lichte schaal + zachte glans bij indrukken, vloeiende spring
+/// terug bij loslaten. Alleen transform/opacity, dus geen lag;
+/// reageert direct op aanraking. "Animaties verminderen" aan =
+/// alleen een zachte opacity, geen schaal.
+enum SoftPress {
+    static var reduceAnimations: Bool {
+        UserDefaults.standard.bool(forKey: "animatiesVerminderen")
+    }
+    static func scale(pressed: Bool) -> CGFloat {
+        pressed && !reduceAnimations ? 0.965 : 1
+    }
+    static var animation: Animation {
+        reduceAnimations
+            ? .easeOut(duration: 0.12)
+            : .spring(response: 0.32, dampingFraction: 0.72)
+    }
+}
+
+/// Basisstijl voor gewone knoppen (ook de standaard voor de hele app).
+struct SoftPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(SoftPress.scale(pressed: configuration.isPressed))
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(SoftPress.animation, value: configuration.isPressed)
+    }
+}
+
+/// Grote afspeelknop: iets dieper indrukken, als een glazen druppel.
 struct GlassPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
-            .animation(.spring(response: 0.32, dampingFraction: 0.55), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !SoftPress.reduceAnimations ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(SoftPress.animation, value: configuration.isPressed)
+    }
+}
+
+/// Opvallende knop (Bestanden/Foto's, bewaren) in themakleur met
+/// zachte glans bij indrukken.
+struct SoftProminentStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        SoftProminentLabel(configuration: configuration)
+    }
+
+    private struct SoftProminentLabel: View {
+        let configuration: ButtonStyle.Configuration
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.appTheme) private var themeEnv
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            let accent = themeEnv.accent(dark: colorScheme == .dark)
+            configuration.label
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(themeEnv.onAccent(dark: colorScheme == .dark))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(LinearGradient(
+                            colors: [accent, themeEnv.secondary(dark: colorScheme == .dark)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .fill(Color.white.opacity(configuration.isPressed ? 0.22 : 0.06))
+                        }
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+                .scaleEffect(SoftPress.scale(pressed: configuration.isPressed))
+                .animation(SoftPress.animation, value: configuration.isPressed)
+        }
+    }
+}
+
+/// Rustige knop met rand (annuleren, delen, presets) met dezelfde
+/// zachte indruk-animatie.
+struct SoftBorderedStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        SoftBorderedLabel(configuration: configuration)
+    }
+
+    private struct SoftBorderedLabel: View {
+        let configuration: ButtonStyle.Configuration
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.appTheme) private var themeEnv
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            let accent = configuration.role == .destructive
+                ? Color.red
+                : themeEnv.accent(dark: colorScheme == .dark)
+            configuration.label
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(accent.opacity(configuration.isPressed ? 0.22 : 0.12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+                        }
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+                .scaleEffect(SoftPress.scale(pressed: configuration.isPressed))
+                .animation(SoftPress.animation, value: configuration.isPressed)
+        }
     }
 }
 

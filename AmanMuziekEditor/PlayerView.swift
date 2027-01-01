@@ -143,14 +143,14 @@ struct PlayerView: View {
                     Label("Bestanden", systemImage: "folder.badge.plus")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
                 Button {
                     showMultiPhotoPicker = true
                 } label: {
                     Label("Foto's", systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
             }
             .disabled(model.isAddingToPlayer)
             if model.isAddingToPlayer {
@@ -341,7 +341,7 @@ struct PlayerView: View {
                     Label("Alles spelen", systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SoftProminentStyle())
                 .disabled(visibleItems.isEmpty)
                 Button {
                     model.shuffleOn = true
@@ -351,7 +351,7 @@ struct PlayerView: View {
                     Label("Shuffle", systemImage: "shuffle")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SoftBorderedStyle())
                 .disabled(visibleItems.isEmpty)
             }
             if visibleItems.isEmpty {

@@ -17,8 +17,22 @@ targets:
     preBuildScripts:
       - name: Diagnose
         script: |
-          files=$(ls "$SRCROOT"/AmanMuziekEditor/*.swift | grep -v AudioExporter)
-          xcrun swiftc -typecheck -sdk "$SDKROOT" -target arm64-apple-ios17.0 $files 2>&1 | grep -E "error:" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
+          rm -rf /tmp/diag && mkdir -p /tmp/diag
+          cp "$SRCROOT"/AmanMuziekEditor/*.swift /tmp/diag/
+          sed -i '' '/^import LAME$/d' /tmp/diag/AudioExporter.swift
+          cat > /tmp/diag/LAMEStub.swift <<'STUB'
+          typealias lame_t = UnsafeMutablePointer<Int8>
+          func lame_init() -> lame_t? { nil }
+          @discardableResult func lame_close(_ lame: lame_t) -> Int32 { 0 }
+          @discardableResult func lame_set_in_samplerate(_ lame: lame_t, _ value: Int32) -> Int32 { 0 }
+          @discardableResult func lame_set_num_channels(_ lame: lame_t, _ value: Int32) -> Int32 { 0 }
+          @discardableResult func lame_set_brate(_ lame: lame_t, _ value: Int32) -> Int32 { 0 }
+          @discardableResult func lame_set_quality(_ lame: lame_t, _ value: Int32) -> Int32 { 0 }
+          func lame_init_params(_ lame: lame_t) -> Int32 { 0 }
+          func lame_encode_buffer_interleaved(_ lame: lame_t, _ pcm: UnsafeMutablePointer<Int16>, _ samples: Int32, _ mp3: UnsafeMutablePointer<UInt8>, _ size: Int32) -> Int32 { 0 }
+          func lame_encode_flush(_ lame: lame_t, _ mp3: UnsafeMutablePointer<UInt8>, _ size: Int32) -> Int32 { 0 }
+          STUB
+          xcrun swiftc -typecheck -sdk "$SDKROOT" -target arm64-apple-ios17.0 /tmp/diag/*.swift 2>&1 | grep -E "error:" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
           true
     dependencies:
       - package: LAME
