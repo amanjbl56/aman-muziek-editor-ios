@@ -134,6 +134,11 @@ struct ContentView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if model.hasFile {
+                        Text(FileSizeFormat.text(bytes: model.currentFileSize))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }
@@ -378,6 +383,14 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("WAV wordt \(FileSizeFormat.text(bytes: model.expectedWAVSize))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text("MP3 wordt ongeveer \(FileSizeFormat.text(bytes: model.expectedMP3Size))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 12) {
                 Button {
                     model.export(format: .wav)
@@ -412,7 +425,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                Text("Het bestand staat ook in Bestanden → Op mijn iPhone → Aman Muziek Editor → Export.")
+                Text("Exacte grootte: \(FileSizeFormat.text(bytes: model.exportedFileSize)). Het bestand staat in de map Bewerkt en is via delen ook in Bestanden te zetten.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

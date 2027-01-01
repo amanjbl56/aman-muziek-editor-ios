@@ -28,6 +28,9 @@ Volledig Nederlandstalige SwiftUI-app, donker thema.
 - **Recent**: recent geopende muziek, met "Wis recente muziek" (wist
   alleen de lijst, geen bewaarde versies). Mappen kunnen ook in hun
   geheel worden leeggemaakt, altijd met bevestiging.
+- **Exacte bestandsgrootte** zichtbaar bij het geopende nummer, per item
+  in de bibliotheek en Recent, en vóór het bewaren als verwachte grootte
+  (WAV exact berekend, MP3 als schatting met "ongeveer").
 - **A/B-vergelijking** (origineel vs. bewerkt tijdens het luisteren),
   **fade-in/fade-out** bij export en de app onthoudt je laatste
   instellingen.

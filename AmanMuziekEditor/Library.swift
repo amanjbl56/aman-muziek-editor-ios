@@ -138,6 +138,14 @@ enum LibraryStore {
         try? data.write(to: dir.appendingPathComponent("library.json"), options: .atomic)
     }
 
+    /// Exacte grootte van het bestand van een item, in bytes.
+    static func fileSize(for item: LibraryItem) -> Int64 {
+        guard let url = fileURL(for: item),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber else { return 0 }
+        return size.int64Value
+    }
+
     /// Verwijder bestand + hoesfoto van een item.
     static func deleteFiles(for item: LibraryItem) {
         if let fileURL = fileURL(for: item) {
@@ -169,5 +177,38 @@ enum LibraryStore {
             counter += 1
         }
         return candidate
+    }
+}
+
+
+/// Bestandsgrootte in het Nederlands: leesbaar (KB/MB met komma) plus
+/// het exacte aantal bytes, bijv. "4,82 MB · 5.053.221 bytes".
+enum FileSizeFormat {
+    static func text(bytes: Int64) -> String {
+        "\(readable(bytes: bytes)) · \(grouped(bytes)) bytes"
+    }
+
+    static func readable(bytes: Int64) -> String {
+        let value = Double(bytes)
+        if bytes < 1024 {
+            return "\(bytes) bytes"
+        } else if bytes < 1024 * 1024 {
+            return dutch(value / 1024) + " KB"
+        } else if bytes < 1024 * 1024 * 1024 {
+            return dutch(value / (1024 * 1024)) + " MB"
+        } else {
+            return dutch(value / (1024 * 1024 * 1024)) + " GB"
+        }
+    }
+
+    private static func dutch(_ value: Double) -> String {
+        String(format: "%.2f", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    private static func grouped(_ value: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "nl_NL")
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 }

@@ -185,6 +185,10 @@ struct LibraryCard: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                Text(FileSizeFormat.text(bytes: LibraryStore.fileSize(for: item)))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Menu {

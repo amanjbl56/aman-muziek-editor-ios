@@ -46,6 +46,11 @@ final class AudioEditorModel: ObservableObject {
     @Published private(set) var fileURL: URL?
     @Published private(set) var fileName: String = ""
     @Published private(set) var duration: Double = 0
+    @Published private(set) var sampleRate: Double = 44100
+    /// Exacte grootte van het geopende bestand, in bytes.
+    @Published private(set) var currentFileSize: Int64 = 0
+    /// Exacte grootte van de laatste export, in bytes.
+    @Published private(set) var exportedFileSize: Int64 = 0
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var isPlaying: Bool = false
 
@@ -287,6 +292,8 @@ final class AudioEditorModel: ObservableObject {
         audioFile = file
         fileURL = url
         fileName = displayName
+        self.sampleRate = sampleRate
+        currentFileSize = Self.fileSize(of: url)
         duration = Double(file.length) / sampleRate
         currentTime = 0
         exportedURL = nil
@@ -619,9 +626,56 @@ final class AudioEditorModel: ObservableObject {
         duration = 0
         currentTime = 0
         exportedURL = nil
+        exportedFileSize = 0
+        currentFileSize = 0
         currentItemID = nil
         currentSourceItemID = nil
         UserDefaults.standard.removeObject(forKey: "huidigItem")
+    }
+
+    static func fileSize(of url: URL) -> Int64 {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber else { return 0 }
+        return size.int64Value
+    }
+
+    /// Duur na tempo-aanpassing.
+    var editedDuration: Double {
+        tempo > 0 ? duration / tempo : duration
+    }
+
+    /// Verwachte WAV-grootte: exact te berekenen (16-bit stereo PCM
+    /// plus header en INFO-chunk met de metadata).
+    var expectedWAVSize: Int64 {
+        let frames = Int64(editedDuration * sampleRate)
+        var infoBytes: Int64 = 0
+        for text in [metaTitle, metaArtist, metaAlbum] {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                var payload = Int64(trimmed.utf8.count) + 1
+                if payload % 2 == 1 { payload += 1 }
+                infoBytes += 8 + payload
+            }
+        }
+        let listBytes: Int64 = infoBytes > 0 ? 12 + infoBytes : 0
+        return 44 + frames * 2 * 2 + listBytes
+    }
+
+    /// Verwachte MP3-grootte: schatting uit bitrate × duur plus de
+    /// ID3-tag (inclusief hoesfoto).
+    var expectedMP3Size: Int64 {
+        let audioBytes = Int64(Double(mp3Bitrate) * 1000.0 / 8.0 * editedDuration)
+        var tagBytes: Int64 = 10
+        for text in [metaTitle, metaArtist, metaAlbum] {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                tagBytes += 10 + 1 + 2 + Int64(trimmed.utf16.count) * 2
+            }
+        }
+        if let cover = coverJPEGData {
+            tagBytes += 10 + 1 + 10 + 1 + 1 + 1 + Int64(cover.count)
+        }
+        return audioBytes + tagBytes
     }
 
     // MARK: - Exporteren
@@ -659,7 +713,8 @@ final class AudioEditorModel: ObservableObject {
                 let storedURL = storeEditedVersion(exportedURL: url, format: format,
                                                    metadata: metadata, settings: settings)
                 exportedURL = storedURL
-                statusMessage = "Klaar: \(storedURL.lastPathComponent) staat in de map Bewerkt. Tik op “Deel / bewaar” om het ook in Bestanden te zetten of te delen."
+                exportedFileSize = Self.fileSize(of: storedURL)
+                statusMessage = "Klaar: \(storedURL.lastPathComponent) (\(FileSizeFormat.text(bytes: exportedFileSize))) staat in de map Bewerkt. Tik op “Deel / bewaar” om het ook in Bestanden te zetten of te delen."
             } catch {
                 errorMessage = "Exporteren als \(format.label) is mislukt.\n\n(\(error.localizedDescription))"
                 statusMessage = nil
