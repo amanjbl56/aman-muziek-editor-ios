@@ -284,6 +284,13 @@ struct LibraryCard: View {
                 } label: {
                     Label("Opnieuw bewerken", systemImage: "slider.horizontal.3")
                 }
+                if item.kind == .edited {
+                    Button {
+                        model.copySettings(from: item)
+                    } label: {
+                        Label("Bewerkingen kopiëren", systemImage: "doc.on.doc")
+                    }
+                }
                 if let url = LibraryStore.fileURL(for: item) {
                     ShareLink(item: url) {
                         Label("Deel / bewaar", systemImage: "square.and.arrow.up")
@@ -309,6 +316,27 @@ struct LibraryCard: View {
         .contentShape(Rectangle())
         .onTapGesture {
             model.editLibraryItem(item)
+        }
+        .contextMenu {
+            if item.kind == .edited {
+                Button {
+                    model.copySettings(from: item)
+                } label: {
+                    Label("Bewerkingen kopiëren", systemImage: "doc.on.doc")
+                }
+            }
+            Button {
+                model.editLibraryItem(item)
+            } label: {
+                Label("Opnieuw bewerken", systemImage: "slider.horizontal.3")
+            }
+            if let onPlayInPlayer {
+                Button {
+                    onPlayInPlayer(item)
+                } label: {
+                    Label("In Player spelen", systemImage: "play.circle.fill")
+                }
+            }
         }
     }
 

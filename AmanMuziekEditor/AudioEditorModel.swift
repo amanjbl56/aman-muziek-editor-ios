@@ -278,6 +278,7 @@ final class AudioEditorModel: ObservableObject {
             }
         }
         libraryItems = LibraryStore.loadItems()
+        loadCopiedAndPresets()
         loadLastSettings()
         applySettings()
         configureAudioSession()
@@ -1279,6 +1280,9 @@ final class AudioEditorModel: ObservableObject {
                 eqGains = EQBands.migrated(item.eqGains)
                 eqEnabled = item.eqEnabled
                 volume = item.volume
+                fadeIn = item.fadeIn ?? 0
+                fadeOut = item.fadeOut ?? 0
+                normalize = item.normalize ?? true
                 slowedFactor = item.slowedFactor ?? 1.0
                 reverbAmount = item.reverbAmount ?? 0
                 slowedEnabled = item.slowedFactor != nil || item.reverbAmount != nil
@@ -1742,6 +1746,174 @@ final class AudioEditorModel: ObservableObject {
         return .added
     }
 
+    // MARK: - Bewerkingen kopiëren/plakken en Mijn presets
+
+    /// Alle bewerkingsinstellingen samen, om te kopiëren naar een
+    /// ander nummer of als eigen preset te bewaren. Knippen zit er
+    /// bewust niet in (ander nummer, andere lengte), net als
+    /// titel/artiest/hoes.
+    struct EditSettingsSnapshot: Codable, Equatable {
+        var tempo: Double
+        var pitchSemitones: Double
+        var slowedEnabled: Bool
+        var slowedFactor: Double
+        var reverbAmount: Double
+        var reverbSpace: String
+        var eqGains: [Double]
+        var eqEnabled: Bool
+        var volume: Double
+        var normalize: Bool
+        var fadeIn: Double
+        var fadeOut: Double
+        var sourceTitle: String
+    }
+
+    struct UserPreset: Codable, Identifiable, Equatable {
+        var id: UUID
+        var name: String
+        var settings: EditSettingsSnapshot
+    }
+
+    @Published private(set) var copiedSettings: EditSettingsSnapshot?
+    @Published private(set) var userPresets: [UserPreset] = []
+
+    var currentSettingsSnapshot: EditSettingsSnapshot {
+        EditSettingsSnapshot(
+            tempo: tempo, pitchSemitones: pitchSemitones,
+            slowedEnabled: slowedEnabled, slowedFactor: slowedFactor,
+            reverbAmount: reverbAmount, reverbSpace: reverbSpace,
+            eqGains: EQBands.migrated(eqGains), eqEnabled: eqEnabled,
+            volume: volume, normalize: normalize,
+            fadeIn: fadeIn, fadeOut: fadeOut,
+            sourceTitle: metaTitle.isEmpty ? fileName : metaTitle
+        )
+    }
+
+    func loadCopiedAndPresets() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "gekopieerdeBewerkingen") {
+            copiedSettings = try? JSONDecoder().decode(EditSettingsSnapshot.self, from: data)
+        }
+        if let data = defaults.data(forKey: "mijnPresets") {
+            userPresets = (try? JSONDecoder().decode([UserPreset].self, from: data)) ?? []
+        }
+    }
+
+    private func persistCopied() {
+        let defaults = UserDefaults.standard
+        if let copiedSettings,
+           let data = try? JSONEncoder().encode(copiedSettings) {
+            defaults.set(data, forKey: "gekopieerdeBewerkingen")
+        } else {
+            defaults.removeObject(forKey: "gekopieerdeBewerkingen")
+        }
+    }
+
+    private func persistPresets() {
+        if let data = try? JSONEncoder().encode(userPresets) {
+            UserDefaults.standard.set(data, forKey: "mijnPresets")
+        }
+    }
+
+    /// Kopieer de huidige instellingen in Bewerken.
+    func copyCurrentSettings() {
+        copiedSettings = currentSettingsSnapshot
+        persistCopied()
+        statusMessage = "Bewerkingen van “\(copiedSettings?.sourceTitle ?? "")” gekopieerd. Open een ander nummer en tik op Plakken. Knippen en titel/hoes worden niet meegekopieerd."
+    }
+
+    /// Kopieer de bewerkingen van een bewaarde versie (Bibliotheek).
+    func copySettings(from item: LibraryItem) {
+        copiedSettings = EditSettingsSnapshot(
+            tempo: item.tempo, pitchSemitones: item.pitchSemitones,
+            slowedEnabled: item.slowedFactor != nil || item.reverbAmount != nil,
+            slowedFactor: item.slowedFactor ?? 1.0,
+            reverbAmount: item.reverbAmount ?? 0,
+            reverbSpace: item.reverbSpace ?? "groot",
+            eqGains: EQBands.migrated(item.eqGains), eqEnabled: item.eqEnabled,
+            volume: item.volume, normalize: item.normalize ?? true,
+            fadeIn: item.fadeIn ?? 0, fadeOut: item.fadeOut ?? 0,
+            sourceTitle: item.title
+        )
+        persistCopied()
+        statusMessage = "Bewerkingen van “\(item.title)” gekopieerd. Ga naar Bewerken, open een ander nummer en tik op Plakken. Knippen en titel/hoes worden niet meegekopieerd."
+    }
+
+    func clearCopiedSettings() {
+        copiedSettings = nil
+        persistCopied()
+    }
+
+    /// Plak de gekopieerde bewerkingen op het geopende nummer.
+    func pasteCopiedSettings() {
+        guard let copiedSettings else { return }
+        applySettingsSnapshot(copiedSettings)
+        statusMessage = "Bewerkingen van “\(copiedSettings.sourceTitle)” geplakt. Stel gerust bij en bewaar als nieuwe versie."
+    }
+
+    func applySettingsSnapshot(_ snapshot: EditSettingsSnapshot) {
+        tempo = snapshot.tempo
+        pitchSemitones = snapshot.pitchSemitones
+        slowedEnabled = snapshot.slowedEnabled
+        slowedFactor = snapshot.slowedFactor
+        reverbAmount = snapshot.reverbAmount
+        reverbSpace = snapshot.reverbSpace
+        eqGains = EQBands.migrated(snapshot.eqGains)
+        eqEnabled = snapshot.eqEnabled
+        volume = snapshot.volume
+        normalize = snapshot.normalize
+        fadeIn = snapshot.fadeIn
+        fadeOut = snapshot.fadeOut
+        hearOriginal = false
+    }
+
+    func saveUserPreset(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        userPresets.append(UserPreset(
+            id: UUID(), name: trimmed, settings: currentSettingsSnapshot
+        ))
+        persistPresets()
+        statusMessage = "Preset “\(trimmed)” bewaard in Mijn presets."
+    }
+
+    func applyUserPreset(_ preset: UserPreset) {
+        applySettingsSnapshot(preset.settings)
+        statusMessage = "Preset “\(preset.name)” toegepast. Stel gerust bij."
+    }
+
+    func renameUserPreset(_ preset: UserPreset, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = userPresets.firstIndex(where: { $0.id == preset.id }) else { return }
+        userPresets[index].name = trimmed
+        persistPresets()
+    }
+
+    func deleteUserPreset(_ preset: UserPreset) {
+        userPresets.removeAll { $0.id == preset.id }
+        persistPresets()
+        statusMessage = "Preset “\(preset.name)” verwijderd."
+    }
+
+    /// Actief zolang alle waarden nog precies van de preset zijn.
+    func isUserPresetActive(_ preset: UserPreset) -> Bool {
+        let current = currentSettingsSnapshot
+        let saved = preset.settings
+        return abs(current.tempo - saved.tempo) < 0.001
+            && abs(current.pitchSemitones - saved.pitchSemitones) < 0.01
+            && current.slowedEnabled == saved.slowedEnabled
+            && abs(current.slowedFactor - saved.slowedFactor) < 0.001
+            && abs(current.reverbAmount - saved.reverbAmount) < 0.001
+            && current.reverbSpace == saved.reverbSpace
+            && current.eqEnabled == saved.eqEnabled
+            && zip(current.eqGains, saved.eqGains).allSatisfy { abs($0 - $1) < 0.001 }
+            && abs(current.volume - saved.volume) < 0.001
+            && current.normalize == saved.normalize
+            && abs(current.fadeIn - saved.fadeIn) < 0.01
+            && abs(current.fadeOut - saved.fadeOut) < 0.01
+    }
+
     // MARK: - Exporteren
 
     func export(format: ExportFormat) {
@@ -1815,6 +1987,7 @@ final class AudioEditorModel: ObservableObject {
                 tempo: settings.tempo, pitchSemitones: settings.pitchSemitones,
                 eqGains: settings.eqGains, eqEnabled: settings.eqEnabled, volume: settings.volume,
                 formatLabel: format.label,
+                fadeIn: fadeIn, fadeOut: fadeOut, normalize: normalize,
                 slowedFactor: slowedEnabled && slowedFactor < 0.999 ? slowedFactor : nil,
                 reverbAmount: slowedEnabled && reverbAmount > 0.001 ? reverbAmount : nil,
                 reverbSpace: slowedEnabled ? reverbSpace : nil,

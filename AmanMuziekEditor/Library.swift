@@ -37,6 +37,9 @@ struct LibraryItem: Codable, Identifiable, Sendable {
     /// dit op false; het bestand blijft dan in de Bibliotheek.
     var inPlayer: Bool = true
     /// Knippunten in het origineel (alleen bij een geknipte versie).
+    var fadeIn: Double? = nil
+    var fadeOut: Double? = nil
+    var normalize: Bool? = nil
     var slowedFactor: Double? = nil
     var reverbAmount: Double? = nil
     var reverbSpace: String? = nil
@@ -275,6 +278,9 @@ extension LibraryItem {
         volume = try container.decode(Double.self, forKey: .volume)
         formatLabel = try container.decode(String.self, forKey: .formatLabel)
         inPlayer = try container.decodeIfPresent(Bool.self, forKey: .inPlayer) ?? true
+        fadeIn = try container.decodeIfPresent(Double.self, forKey: .fadeIn)
+        fadeOut = try container.decodeIfPresent(Double.self, forKey: .fadeOut)
+        normalize = try container.decodeIfPresent(Bool.self, forKey: .normalize)
         slowedFactor = try container.decodeIfPresent(Double.self, forKey: .slowedFactor)
         reverbAmount = try container.decodeIfPresent(Double.self, forKey: .reverbAmount)
         reverbSpace = try container.decodeIfPresent(String.self, forKey: .reverbSpace)

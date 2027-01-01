@@ -63,6 +63,12 @@ struct ContentView: View {
     /// Knippen staat standaard ingeklapt: hij gebruikt het niet vaak.
     @AppStorage("sectieKnippenOpen") private var trimOpen = false
     @AppStorage("sectieSlowedOpen") private var slowedOpen = true
+    @AppStorage("sectiePresetsOpen") private var presetsOpen = false
+    @State private var showSavePreset = false
+    @State private var presetNameText = ""
+    @State private var presetToRename: AudioEditorModel.UserPreset?
+    @State private var presetRenameText = ""
+    @State private var presetToDelete: AudioEditorModel.UserPreset?
     /// Gekozen muziek-loop mode (Bewerken én Player).
     @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
     private var loopMode: LoopMode { LoopMode(rawValue: loopModeRaw) ?? .golven }
@@ -171,6 +177,9 @@ struct ContentView: View {
                             }
                         }
                     }
+                    if let copied = model.copiedSettings {
+                        pasteBar(copied)
+                    }
                     chooseCard
                     if model.hasFile {
                         playerCard
@@ -179,6 +188,7 @@ struct ContentView: View {
                         equalizerCard
                         volumeEffectsCard
                         trimCard
+                        presetsCard
                         saveButton
                     }
                     if let status = model.statusMessage, !model.isImporting {
@@ -624,6 +634,7 @@ struct ContentView: View {
                     volumeOpen = true
                     trimOpen = false
                     slowedOpen = true
+                    presetsOpen = false
                     loopModeRaw = LoopMode.golven.rawValue
                 }
                 Button("Annuleren", role: .cancel) {}
@@ -1117,6 +1128,246 @@ struct ContentView: View {
 
     private func trimTime(_ seconds: Double) -> String {
         TrimTimeRow.timeText(seconds)
+    }
+
+    /// Glazen balk bovenaan zodra er bewerkingen gekopieerd zijn.
+    private func pasteBar(_ copied: AudioEditorModel.EditSettingsSnapshot) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.on.clipboard")
+                .foregroundStyle(accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Bewerkingen van “\(copied.sourceTitle)”")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("Open een nummer en plak ze erop. Knippen zit er niet in.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                    model.pasteCopiedSettings()
+                }
+                if hapticsOn {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            } label: {
+                Label("Plakken", systemImage: "doc.on.clipboard.fill")
+            }
+            .buttonStyle(SoftProminentStyle())
+            .disabled(!model.hasFile)
+            Button {
+                model.clearCopiedSettings()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityLabel("Gekopieerde bewerkingen wissen")
+        }
+        .padding(12)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(accent.opacity(colorScheme == .dark ? 0.20 : 0.12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(accent.opacity(0.55), lineWidth: 1.2)
+                }
+        }
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.12), radius: 9, y: 4)
+    }
+
+    /// Kopiëren/plakken en Mijn presets: rustig ingeklapt kader
+    /// onderaan in Bewerken.
+    private var presetsCard: some View {
+        card {
+            SectionHeader(
+                title: "Kopiëren & Mijn presets",
+                systemImage: "doc.on.doc",
+                expanded: $presetsOpen,
+                reset: { model.clearCopiedSettings() }
+            )
+            if presetsOpen {
+                Text("Kopieer alle bewerkingen (tempo, pitch, slowed & reverb, equalizer, volume, fades) naar een ander nummer, of bewaar ze als je eigen preset. Knippen en titel/hoes worden niet meegekopieerd.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button {
+                        model.copyCurrentSettings()
+                        if hapticsOn {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    } label: {
+                        Label("Bewerkingen kopiëren", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SoftBorderedStyle())
+                    Button {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                            model.pasteCopiedSettings()
+                        }
+                        if hapticsOn {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    } label: {
+                        Label("Plakken", systemImage: "doc.on.clipboard")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SoftBorderedStyle())
+                    .disabled(model.copiedSettings == nil)
+                }
+                if let copied = model.copiedSettings {
+                    Text("Gekopieerd: bewerkingen van “\(copied.sourceTitle)”. Blijft bewaard, ook na het sluiten van de app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    presetNameText = ""
+                    showSavePreset = true
+                } label: {
+                    Label("Bewaar als preset", systemImage: "bookmark.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SoftProminentStyle())
+                if model.userPresets.isEmpty {
+                    Text("Nog geen eigen presets. Stel een mooie combinatie in en bewaar hem hier; daarna pas je hem met één tik op elk nummer toe.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Mijn presets")
+                        .font(.subheadline)
+                    ForEach(model.userPresets) { preset in
+                        userPresetRow(preset)
+                    }
+                }
+            }
+        }
+        .alert("Bewaar als preset", isPresented: $showSavePreset) {
+            TextField("Naam, bijv. Mijn slowed", text: $presetNameText)
+            Button("Annuleren", role: .cancel) {}
+            Button("Bewaar") {
+                model.saveUserPreset(name: presetNameText)
+            }
+        } message: {
+            Text("Alle huidige bewerkingen worden onder deze naam bewaard. Knippen en titel/hoes niet.")
+        }
+        .alert("Preset hernoemen", isPresented: Binding(
+            get: { presetToRename != nil },
+            set: { if !$0 { presetToRename = nil } }
+        )) {
+            TextField("Nieuwe naam", text: $presetRenameText)
+            Button("Annuleren", role: .cancel) { presetToRename = nil }
+            Button("Bewaar") {
+                if let presetToRename {
+                    model.renameUserPreset(presetToRename, newName: presetRenameText)
+                }
+                presetToRename = nil
+            }
+        }
+        .confirmationDialog(
+            "Preset “\(presetToDelete?.name ?? "")” verwijderen?",
+            isPresented: Binding(
+                get: { presetToDelete != nil },
+                set: { if !$0 { presetToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Verwijder preset", role: .destructive) {
+                if let presetToDelete { model.deleteUserPreset(presetToDelete) }
+                presetToDelete = nil
+            }
+            Button("Annuleer", role: .cancel) { presetToDelete = nil }
+        }
+    }
+
+    private func userPresetRow(_ preset: AudioEditorModel.UserPreset) -> some View {
+        let active = model.isUserPresetActive(preset)
+        return HStack(spacing: 10) {
+            Button {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                    model.applyUserPreset(preset)
+                }
+                if hapticsOn {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: active ? "checkmark.circle.fill" : "bookmark")
+                        .foregroundStyle(active ? themeEnv.onAccent(dark: colorScheme == .dark) : accent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(preset.name)
+                            .font(.subheadline.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? themeEnv.onAccent(dark: colorScheme == .dark) : Color.primary)
+                            .lineLimit(1)
+                        Text(presetSummary(preset.settings))
+                            .font(.caption2)
+                            .foregroundStyle(active
+                                             ? themeEnv.onAccent(dark: colorScheme == .dark).opacity(0.85)
+                                             : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if active {
+                        Text("Actief")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(themeEnv.onAccent(dark: colorScheme == .dark))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(active ? accent : accent.opacity(0.10))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(accent.opacity(active ? 1 : 0.35), lineWidth: 1)
+                        }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(SoftPressStyle())
+            .accessibilityLabel("Preset \(preset.name) toepassen\(active ? ", actief" : "")")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            Menu {
+                Button {
+                    presetRenameText = preset.name
+                    presetToRename = preset
+                } label: {
+                    Label("Hernoemen", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    presetToDelete = preset
+                } label: {
+                    Label("Verwijderen", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func presetSummary(_ settings: AudioEditorModel.EditSettingsSnapshot) -> String {
+        var parts: [String] = []
+        if abs(settings.tempo - 1) > 0.001 {
+            parts.append("Tempo \(Int((settings.tempo * 100).rounded()))%")
+        }
+        if settings.slowedEnabled {
+            parts.append("Slowed \(Int((settings.slowedFactor * 100).rounded()))%")
+            if settings.reverbAmount > 0.001 {
+                parts.append("Reverb \(Int((settings.reverbAmount * 100).rounded()))%")
+            }
+        }
+        if abs(settings.pitchSemitones) > 0.05 {
+            parts.append("Pitch \(signed(settings.pitchSemitones))")
+        }
+        if settings.eqEnabled, settings.eqGains.contains(where: { abs($0) > 0.001 }) {
+            parts.append("EQ")
+        }
+        return parts.isEmpty ? "Normaal" : parts.joined(separator: " · ")
     }
 
     private var saveButton: some View {
