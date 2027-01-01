@@ -829,17 +829,21 @@ struct ContentView: View {
                     slowedPresetButton("Klassiek", factor: 0.80, reverb: 0.45, space: "groot")
                     slowedPresetButton("Diep", factor: 0.70, reverb: 0.65, space: "kathedraal")
                     slowedPresetButton("Droom", factor: 0.75, reverb: 0.80, space: "kathedraal")
-                    Button("Glooiend") {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                            model.applyGlooiendPreset()
-                        }
-                        if hapticsOn {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Glooiend-presets")
+                        .font(.subheadline)
+                    LazyVGrid(
+                        columns: [GridItem(.flexible()), GridItem(.flexible())],
+                        spacing: 8
+                    ) {
+                        ForEach(AudioEditorModel.glooiendPresets) { preset in
+                            glooiendPresetButton(preset)
                         }
                     }
-                    .buttonStyle(SoftBorderedStyle())
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Preset Glooiend: slowed 88 procent, reverb 35 procent kathedraal, warme bas, zachte fades")
+                    Text("Eén tik zet slowed, pitch, reverb, equalizer en fades mooi klaar. Daarna kun je alles zelf bijstellen.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 FineSlider(
                     label: "Slowed",
@@ -896,6 +900,43 @@ struct ContentView: View {
         }
         .buttonStyle(SoftBorderedStyle())
         .frame(maxWidth: .infinity)
+    }
+
+    private func glooiendPresetButton(_ preset: AudioEditorModel.GlooiendPreset) -> some View {
+        let active = model.isGlooiendPresetActive(preset)
+        return Button {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                model.applyGlooiendPreset(preset)
+            }
+            if hapticsOn {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+                Text(preset.name)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .font(.subheadline.weight(active ? .semibold : .medium))
+            .foregroundStyle(active ? themeEnv.onAccent(dark: colorScheme == .dark) : accent)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(active ? accent : accent.opacity(0.12))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(accent.opacity(active ? 1 : 0.35), lineWidth: 1)
+                    }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(SoftPressStyle())
+        .accessibilityLabel("Preset \(preset.name), slowed \(Int((preset.slowed * 100).rounded())) procent, reverb \(Int((preset.reverb * 100).rounded())) procent\(active ? ", actief" : "")")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var equalizerCard: some View {

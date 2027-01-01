@@ -870,24 +870,72 @@ final class AudioEditorModel: ObservableObject {
         reverbSpace = space
     }
 
-    /// Preset "Glooiend": slowed 88% (toon zakt mee, ongeveer
-    /// -2 halve tonen), reverb 35% kathedraal, warme EQ
-    /// (bas +4/+3 dB, hoog -2 dB), fades en normaliseren aan.
-    /// Alles blijft daarna gewoon bij te stellen.
-    func applyGlooiendPreset() {
+    /// Eén glooiend-preset: alles in één tik klaar, daarna bij te
+    /// stellen. pitchTotal is de totale toonverlaging; de
+    /// pitch-schuif krijgt het verschil met het slowed-effect,
+    /// zodat het totaal exact klopt zonder dubbel effect.
+    struct GlooiendPreset: Identifiable {
+        let name: String
+        let slowed: Double
+        let pitchTotal: Double
+        let reverb: Double
+        let space: String
+        let eq: [Double]
+        let fadeIn: Double
+        let fadeOut: Double
+        var id: String { name }
+        var pitchSlider: Double {
+            pitchTotal - 12 * log2(slowed)
+        }
+    }
+
+    static let glooiendPresets: [GlooiendPreset] = [
+        GlooiendPreset(name: "Glooiend Licht", slowed: 0.92, pitchTotal: -1,
+                       reverb: 0.25, space: "groot",
+                       eq: [2, 2, 0, 0, 0, 0, -1, -1], fadeIn: 1, fadeOut: 2.5),
+        GlooiendPreset(name: "Glooiend", slowed: 0.88, pitchTotal: -2,
+                       reverb: 0.35, space: "kathedraal",
+                       eq: [4, 3, 0, 0, 0, 0, -2, -2], fadeIn: 1.5, fadeOut: 3.5),
+        GlooiendPreset(name: "Glooiend Diep", slowed: 0.82, pitchTotal: -3,
+                       reverb: 0.45, space: "kathedraal",
+                       eq: [5, 4, 1, 0, 0, -1, -3, -3], fadeIn: 2, fadeOut: 4),
+        GlooiendPreset(name: "Glooiend Droom", slowed: 0.78, pitchTotal: -4,
+                       reverb: 0.55, space: "kathedraal",
+                       eq: [4, 3, 0, -1, -1, -2, -4, -4], fadeIn: 2.5, fadeOut: 5),
+        GlooiendPreset(name: "Glooiend Nacht", slowed: 0.85, pitchTotal: -2.5,
+                       reverb: 0.40, space: "groot",
+                       eq: [4, 3, 1, 0, -1, -1, -2, -3], fadeIn: 2, fadeOut: 4)
+    ]
+
+    func applyGlooiendPreset(_ preset: GlooiendPreset) {
         slowedEnabled = true
-        slowedFactor = 0.88
-        reverbAmount = 0.35
-        reverbSpace = "kathedraal"
-        pitchSemitones = 0
+        slowedFactor = preset.slowed
+        reverbAmount = preset.reverb
+        reverbSpace = preset.space
+        pitchSemitones = preset.pitchSlider
         eqEnabled = true
-        eqGains = [4, 3, 0, 0, 0, 0, -2, -2]
-        fadeIn = 1.5
-        fadeOut = 3.5
+        eqGains = preset.eq
+        fadeIn = preset.fadeIn
+        fadeOut = preset.fadeOut
         normalize = true
         volume = 1.0
         hearOriginal = false
-        statusMessage = "Preset Glooiend staat klaar: slowed 88%, reverb 35% (kathedraal), warme bas en zachte fades. Stel gerust bij."
+        statusMessage = "Preset \(preset.name) staat klaar: slowed \(Int((preset.slowed * 100).rounded()))%, reverb \(Int((preset.reverb * 100).rounded()))%. Stel gerust bij."
+    }
+
+    /// Actief zolang alle waarden nog precies van de preset zijn.
+    func isGlooiendPresetActive(_ preset: GlooiendPreset) -> Bool {
+        slowedEnabled
+            && abs(slowedFactor - preset.slowed) < 0.001
+            && abs(reverbAmount - preset.reverb) < 0.001
+            && reverbSpace == preset.space
+            && abs(pitchSemitones - preset.pitchSlider) < 0.01
+            && eqEnabled
+            && zip(eqGains, preset.eq).allSatisfy { abs($0 - $1) < 0.001 }
+            && abs(fadeIn - preset.fadeIn) < 0.01
+            && abs(fadeOut - preset.fadeOut) < 0.01
+            && normalize
+            && abs(volume - 1.0) < 0.001
     }
 
     func resetVolumeEffects() {
