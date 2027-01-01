@@ -1060,7 +1060,7 @@ final class AudioEditorModel: ObservableObject {
         statusMessage = "Tijdelijke bestanden zijn opgeruimd."
     }
 
-    static func fileSize(of url: URL) -> Int64 {
+    nonisolated static func fileSize(of url: URL) -> Int64 {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? NSNumber else { return 0 }
         return size.int64Value
