@@ -65,8 +65,18 @@ enum EQBands {
     }
 }
 
+/// Aparte afspeelklok: alleen de voortgangsbalk/golfvorm
+/// observeert deze, zodat de speeltijd (20× per seconde) niet
+/// de hele app opnieuw tekent. Dat was een belangrijke oorzaak
+/// van de lage fps in v3.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var currentTime: Double = 0
+}
+
 @MainActor
 final class AudioEditorModel: ObservableObject {
+    let clock = PlaybackClock()
     // Bestand
     @Published private(set) var fileURL: URL?
     @Published private(set) var fileName: String = ""
@@ -76,7 +86,11 @@ final class AudioEditorModel: ObservableObject {
     @Published private(set) var currentFileSize: Int64 = 0
     /// Exacte grootte van de laatste export, in bytes.
     @Published private(set) var exportedFileSize: Int64 = 0
-    @Published private(set) var currentTime: Double = 0
+    /// Speeltijd via de aparte klok (zie PlaybackClock).
+    var currentTime: Double {
+        get { clock.currentTime }
+        set { clock.currentTime = newValue }
+    }
     @Published private(set) var isPlaying: Bool = false
     /// Golfvorm-pieken (0...1) van het geopende nummer, op de
     /// achtergrond berekend en per bestand onthouden.
@@ -112,10 +126,10 @@ final class AudioEditorModel: ObservableObject {
     private(set) var currentSourceItemID: UUID?
 
     // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
-    @Published var metaTitle: String = "" { didSet { updateNowPlaying() } }
-    @Published var metaArtist: String = "" { didSet { updateNowPlaying() } }
-    @Published var metaAlbum: String = "" { didSet { updateNowPlaying() } }
-    @Published var coverJPEGData: Data? { didSet { updateNowPlaying() } }
+    @Published var metaTitle: String = "" { didSet { scheduleNowPlayingUpdate() } }
+    @Published var metaArtist: String = "" { didSet { scheduleNowPlayingUpdate() } }
+    @Published var metaAlbum: String = "" { didSet { scheduleNowPlayingUpdate() } }
+    @Published var coverJPEGData: Data? { didSet { scheduleNowPlayingUpdate() } }
 
     // Export / meldingen
     @Published private(set) var isImporting: Bool = false
@@ -579,7 +593,7 @@ final class AudioEditorModel: ObservableObject {
     /// of positieverlies tijdens het slepen of A/B-schakelen.
     private func startSmoothing() {
         guard smoothingTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.smoothingStep()
             }
@@ -589,7 +603,7 @@ final class AudioEditorModel: ObservableObject {
     }
 
     private func smoothingStep() {
-        let alpha = 0.35
+        let alpha = 0.5
         appliedTempo += (targetTempo - appliedTempo) * alpha
         appliedPitch += (targetPitch - appliedPitch) * alpha
         appliedVolume += (targetVolume - appliedVolume) * alpha
@@ -813,6 +827,19 @@ final class AudioEditorModel: ObservableObject {
     /// Werk het "nu speelt"-scherm bij (Bedieningspaneel en
     /// vergrendelscherm): titel, artiest, album, hoes, duur,
     /// verstreken tijd en snelheid (tempo meegerekend).
+    private var nowPlayingWorkItem: DispatchWorkItem?
+
+    /// Metadata-typen in het bewaarscherm niet bij elke letter het
+    /// hele Now Playing-scherm (met hoes) opnieuw laten opbouwen.
+    private func scheduleNowPlayingUpdate() {
+        nowPlayingWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.updateNowPlaying()
+        }
+        nowPlayingWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+    }
+
     func updateNowPlaying() {
         guard hasFile else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

@@ -1,6 +1,6 @@
 # Aman Muziek Editor (iOS)
 
-Amaŋs persoonlijke native muziekeditor voor iPhone (versie 3.0).
+Amaŋs persoonlijke native muziekeditor voor iPhone (versie 4.0).
 Volledig Nederlandstalige SwiftUI-app, donker thema, netjes gesorteerd
 in drie tabbladen: Bewerken, Bibliotheek (Origineel/Bewerkt) en Recent.
 Bewaren gebeurt via één knop met een apart metadata-scherm.

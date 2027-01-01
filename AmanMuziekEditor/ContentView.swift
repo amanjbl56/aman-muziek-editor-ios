@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 import UIKit
 
-/// Netjes gesorteerde indeling met drie tabbladen:
+/// Netjes gesorteerde indeling met vier tabbladen:
 /// - Bewerken: rustig beginscherm met keuzeknoppen, speler en
 ///   gegroepeerde bewerksecties; bewaren via één knop + scherm.
 /// - Bibliotheek: de mappen Origineel en Bewerkt.
@@ -14,8 +14,12 @@ struct ContentView: View {
     @State private var showPhotoPicker = false
     @State private var showCoverPicker = false
     @State private var showSaveSheet = false
-    @State private var scrubbing = false
-    @State private var scrubTime: Double = 0
+    @Environment(\.colorScheme) private var colorScheme
+    /// Gecachte hoesafbeelding: één keer decoderen in plaats van bij
+    /// elke schermverversing opnieuw (dat kostte frames).
+    @State private var cachedCoverImage: UIImage?
+    @State private var storageOriginal: Int64 = 0
+    @State private var storageEdited: Int64 = 0
     // Ingeklapte staat van de secties wordt onthouden.
     @AppStorage("sectieTempoOpen") private var tempoOpen = true
     @AppStorage("sectieEQOpen") private var eqOpen = true
@@ -27,7 +31,6 @@ struct ContentView: View {
     @AppStorage("hoesGloedAan") private var coverGlowOn = true
     @AppStorage("animatiesVerminderen") private var reduceAnimations = false
     @AppStorage("standaardFormaat") private var defaultFormat = "mp3"
-    @State private var coverGlowColor = Color.purple
     @State private var showResetSettingsConfirm = false
 
     var body: some View {
@@ -50,9 +53,14 @@ struct ContentView: View {
                 : appearanceMode == "nacht" ? .dark
                 : nil
         )
-        .toolbarBackground(liquidGlassOn ? .ultraThinMaterial : .regularMaterial, for: .tabBar)
-        .onAppear { updateCoverGlow() }
-        .onChange(of: model.coverJPEGData) { _, _ in updateCoverGlow() }
+        .tint(.primary)
+        .toolbarBackground(
+            colorScheme == .dark ? Color.black.opacity(0.88) : Color.white.opacity(0.88),
+            for: .tabBar
+        )
+        .toolbarBackgroundVisibility(.visible, for: .tabBar)
+        .onAppear { refreshCoverCache() }
+        .onChange(of: model.coverJPEGData) { _, _ in refreshCoverCache() }
         .sheet(isPresented: $showImporter) {
             // UIKit-picker met asCopy: iOS kopieert het bestand zelf
             // naar de app (ook iCloud/Downloads/andere apps), zodat
@@ -112,7 +120,7 @@ struct ContentView: View {
     private var editTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     if model.isImporting {
                         card {
                             HStack(spacing: 10) {
@@ -136,13 +144,16 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Text("Aman Muziek Editor · versie 3.0")
+                    Text("Aman Muziek Editor · versie 4.0")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .containerRelativeFrame(.horizontal)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
             .navigationTitle("Muziek Editor")
             .navigationBarTitleDisplayMode(.inline)
@@ -152,11 +163,14 @@ struct ContentView: View {
     private var libraryTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     LibraryCard(model: model, mode: .library)
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .containerRelativeFrame(.horizontal)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
             .navigationTitle("Bibliotheek")
             .navigationBarTitleDisplayMode(.inline)
@@ -166,94 +180,61 @@ struct ContentView: View {
     private var recentTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     LibraryCard(model: model, mode: .recent)
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .containerRelativeFrame(.horizontal)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
             .navigationTitle("Recent")
             .navigationBarTitleDisplayMode(.inline)
         }
     }
 
-    // MARK: - Achtergrond met hoes-gloed
+    // MARK: - Achtergrond (vast, wit/zwart, geen animatie)
 
-    @State private var waveDrift = false
-
+    /// Statische achtergrond zonder bewegende of geblurde vormen:
+    /// dag = alleen wit/lichtgrijs, nacht = zwart/donkergrijs.
+    /// Niets beweegt hier, dus het scherm blijft vast op zijn plek
+    /// en kost geen frames.
     private var appBackground: some View {
         ZStack {
-            Color(.systemBackground)
             if liquidGlassOn {
-                // Vloeiende teal/groene golven met warm zon-accent,
-                // zoals in de referentievideo, plus de hoes-gloed.
-                Ellipse()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.teal.opacity(0.55), Color.green.opacity(0.35)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 560, height: 340)
-                    .blur(radius: 60)
-                    .offset(x: waveDrift ? -90 : -150, y: -260)
-                Ellipse()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.0, green: 0.55, blue: 0.45).opacity(0.50),
-                                     Color.teal.opacity(0.25)],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 620, height: 380)
-                    .blur(radius: 70)
-                    .offset(x: waveDrift ? 170 : 110, y: 330)
-                Circle()
-                    .fill(Color.orange.opacity(0.42))
-                    .frame(width: 300, height: 300)
-                    .blur(radius: 80)
-                    .offset(x: waveDrift ? 150 : 190, y: -300)
+                LinearGradient(
+                    colors: colorScheme == .dark
+                        ? [Color.black, Color(white: 0.10)]
+                        : [Color.white, Color(white: 0.93)],
+                    startPoint: .top, endPoint: .bottom
+                )
                 if coverGlowOn {
+                    // Neutrale, vaste gloed (wit in dag, grijs in
+                    // nacht) in plaats van hoeskleuren.
                     RadialGradient(
-                        colors: [coverGlowColor.opacity(0.34), Color.clear],
-                        center: .top,
-                        startRadius: 40,
-                        endRadius: 540
+                        colors: [
+                            (colorScheme == .dark ? Color.white : Color.black)
+                                .opacity(colorScheme == .dark ? 0.10 : 0.05),
+                            Color.clear
+                        ],
+                        center: .top, startRadius: 30, endRadius: 420
                     )
                 }
+            } else {
+                Color(.secondarySystemBackground)
             }
         }
         .ignoresSafeArea()
-        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.8), value: coverGlowColor)
-        .onAppear {
-            guard !reduceAnimations, liquidGlassOn else { return }
-            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
-                waveDrift = true
-            }
-        }
     }
 
-    /// Gemiddelde kleur van de hoesfoto als zachte gloed; zonder hoes
-    /// een rustig paars.
-    private func updateCoverGlow() {
-        guard let data = model.coverJPEGData, let image = UIImage(data: data),
-              let cgImage = image.cgImage else {
-            coverGlowColor = .purple
-            return
-        }
-        let size = CGSize(width: 1, height: 1)
-        UIGraphicsBeginImageContextWithOptions(size, true, 1)
-        defer { UIGraphicsEndImageContext() }
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.interpolationQuality = .medium
-        context.draw(cgImage, in: CGRect(origin: .zero, size: size))
-        guard let pixels = context.data else { return }
-        let pixel = pixels.bindMemory(to: UInt8.self, capacity: 4)
-        coverGlowColor = Color(
-            red: Double(pixel[0]) / 255,
-            green: Double(pixel[1]) / 255,
-            blue: Double(pixel[2]) / 255
-        )
+    private func refreshCoverCache() {
+        cachedCoverImage = model.coverJPEGData.flatMap { UIImage(data: $0) }
+    }
+
+    private func refreshStorage() {
+        storageOriginal = model.storageBytes(for: .original)
+        storageEdited = model.storageBytes(for: .edited)
     }
 
     // MARK: - Tabblad Instellingen
@@ -261,7 +242,7 @@ struct ContentView: View {
     private var settingsTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     card {
                         sectionTitle("Weergave", systemImage: "circle.lefthalf.filled")
                         GlassSegmented(
@@ -278,11 +259,11 @@ struct ContentView: View {
                         Toggle("Liquid glass", isOn: $liquidGlassOn)
                             .font(.subheadline)
                         Text(liquidGlassOn
-                             ? "Panelen en onderbalk zijn van glas: transparant met blur."
+                             ? "Panelen en onderbalk zijn van wit of zwart glas, met een duidelijke rand."
                              : "Panelen en onderbalk zijn vaste, ondoorzichtige vlakken.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Toggle("Hoes-gloed in achtergrond", isOn: $coverGlowOn)
+                        Toggle("Zachte gloed in achtergrond", isOn: $coverGlowOn)
                             .font(.subheadline)
                         Toggle("Trillingen bij knoppen", isOn: $hapticsOn)
                             .font(.subheadline)
@@ -343,7 +324,7 @@ struct ContentView: View {
                         HStack {
                             Text("Map Origineel")
                             Spacer()
-                            Text(FileSizeFormat.text(bytes: model.storageBytes(for: .original)))
+                            Text(FileSizeFormat.text(bytes: storageOriginal))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
@@ -351,7 +332,7 @@ struct ContentView: View {
                         HStack {
                             Text("Map Bewerkt")
                             Spacer()
-                            Text(FileSizeFormat.text(bytes: model.storageBytes(for: .edited)))
+                            Text(FileSizeFormat.text(bytes: storageEdited))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
@@ -384,7 +365,7 @@ struct ContentView: View {
                     }
 
                     VStack(spacing: 2) {
-                        Text("Aman Muziek Editor · versie 3.0")
+                        Text("Aman Muziek Editor · versie 4.0")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Text("@Aman 👑")
@@ -393,11 +374,15 @@ struct ContentView: View {
                     }
                     .padding(.top, 4)
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .containerRelativeFrame(.horizontal)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
             .navigationTitle("Instellingen")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { refreshStorage() }
             .confirmationDialog(
                 "Alle instellingen terugzetten?",
                 isPresented: $showResetSettingsConfirm,
@@ -434,6 +419,7 @@ struct ContentView: View {
                     Text(model.hasFile ? model.fileName : "Bewerk je eigen muziek")
                         .font(.headline)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if model.hasFile {
                         Text("\(timeString(model.duration)) · \(FileSizeFormat.text(bytes: model.currentFileSize))")
                             .font(.caption.monospacedDigit())
@@ -486,12 +472,13 @@ struct ContentView: View {
             }
             coverPreview(size: 190)
                 .frame(maxWidth: .infinity)
-                .shadow(color: coverGlowColor.opacity(0.55), radius: 26, y: 10)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.55 : 0.18), radius: 14, y: 6)
                 .scaleEffect(model.isPlaying ? 1.0 : 0.97)
                 .animation(.spring(response: 0.5, dampingFraction: 0.8), value: model.isPlaying)
             Text(model.metaTitle.isEmpty ? model.fileName : model.metaTitle)
                 .font(.title3.weight(.semibold))
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
             if !model.metaArtist.isEmpty {
                 Text(model.metaArtist)
@@ -500,48 +487,7 @@ struct ContentView: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
             }
-            HStack {
-                Text(timeString(scrubbing ? scrubTime : model.currentTime))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(timeString(model.duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            if model.waveformPeaks.isEmpty {
-                Slider(
-                    value: Binding(
-                        get: { scrubbing ? scrubTime : model.currentTime },
-                        set: { scrubTime = $0 }
-                    ),
-                    in: 0...max(model.duration, 0.01)
-                ) { editing in
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        scrubbing = editing
-                    }
-                    if editing {
-                        scrubTime = model.currentTime
-                    } else {
-                        model.seek(to: scrubTime)
-                    }
-                }
-                .tint(.teal)
-            } else {
-                WaveformView(
-                    peaks: model.waveformPeaks,
-                    progress: model.duration > 0
-                        ? (scrubbing ? scrubTime : model.currentTime) / model.duration
-                        : 0
-                ) { fraction, finished in
-                    scrubbing = !finished
-                    scrubTime = fraction * model.duration
-                    if finished {
-                        model.seek(to: scrubTime)
-                    }
-                }
-                .frame(height: 64)
-            }
+            PlayerProgressView(model: model, clock: model.clock)
             HStack(spacing: 28) {
                 Button {
                     model.seek(to: max(0, model.currentTime - model.skipSeconds))
@@ -563,7 +509,7 @@ struct ContentView: View {
                     Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 62))
                         .contentTransition(.symbolEffect(.replace))
-                        .shadow(color: coverGlowColor.opacity(0.5), radius: 14, y: 5)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.20), radius: 8, y: 4)
                 }
                 .buttonStyle(GlassPressStyle())
                 Button {
@@ -642,11 +588,12 @@ struct ContentView: View {
                      : "Equalizer staat uit: hij doet nu niets, ook niet bij het bewaren. Je instellingen blijven staan.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(EQPresets.all, id: \.name) { preset in
-                            presetButton(preset.name, gains: preset.gains)
-                        }
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 62), spacing: 8)],
+                    spacing: 8
+                ) {
+                    ForEach(EQPresets.all, id: \.name) { preset in
+                        presetButton(preset.name, gains: preset.gains)
                     }
                 }
                 .disabled(!model.eqEnabled)
@@ -717,10 +664,10 @@ struct ContentView: View {
                 )
                 Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                     .font(.subheadline)
-                    .tint(.teal)
+                    .tint(.primary)
                 Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
                     .font(.subheadline)
-                    .tint(.teal)
+                    .tint(.primary)
                 Text(model.hearOriginal
                      ? "Je hoort nu het origineel, zonder bewerking."
                      : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
@@ -754,7 +701,7 @@ struct ContentView: View {
     private var saveSheet: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     card {
                         sectionTitle("Titel & hoes", systemImage: "music.note")
                         Text("Pas hier titel, artiest, album en hoesfoto aan. De titel wordt ook de bestandsnaam. Je mag dit overslaan en direct bewaren.")
@@ -854,8 +801,11 @@ struct ContentView: View {
                         }
                     }
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .containerRelativeFrame(.horizontal)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
             .background { appBackground }
             .navigationTitle("Bewaren")
             .navigationBarTitleDisplayMode(.inline)
@@ -874,36 +824,50 @@ struct ContentView: View {
 
     // MARK: - Bouwstenen
 
+    /// Kader met duidelijke rand en licht contrast, zodat elk kader
+    /// apart te zien is: dag = wit glas op wit/grijs, nacht = zwart
+    /// glas op zwart. Goedkoop getekend (geen blur-materiaal), dus
+    /// snel tijdens scrollen.
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             content()
         }
-        .padding()
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if liquidGlassOn {
-                RoundedRectangle(cornerRadius: 22)
-                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(colorScheme == .dark
+                          ? Color.white.opacity(0.07)
+                          : Color.white.opacity(0.78))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 22)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.55),
-                                             Color.white.opacity(0.08),
-                                             Color.teal.opacity(0.25)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1.2
-                            )
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.14)]
+                                    : [Color.white, Color.black.opacity(0.16)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1.2
+                        )
                     }
             } else {
-                RoundedRectangle(cornerRadius: 22)
-                    .fill(Color(.secondarySystemBackground))
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(Color(.systemBackground))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.14),
+                            lineWidth: 1
+                        )
+                    }
             }
         }
-        .shadow(color: .black.opacity(liquidGlassOn ? 0.14 : 0.06), radius: 16, y: 8)
-        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.35), value: liquidGlassOn)
+        // Eén zachte, diepe schaduw per kader (elevation), zodat
+        // de kaart mooi zweeft zonder fps te kosten.
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.60 : 0.16),
+            radius: 18, y: 9
+        )
     }
 
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
@@ -922,7 +886,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func coverPreview(size: CGFloat) -> some View {
-        if let data = model.coverJPEGData, let image = UIImage(data: data) {
+        if let image = cachedCoverImage {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
@@ -949,6 +913,7 @@ struct ContentView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .frame(maxWidth: .infinity)
     }
 
     private func signed(_ value: Double) -> String {
@@ -997,7 +962,7 @@ struct SectionHeader: View {
             if let toggle {
                 Toggle("", isOn: toggle)
                     .labelsHidden()
-                    .tint(.teal)
+                    .tint(.primary)
                     .accessibilityLabel("\(title) aan of uit")
             }
             Button {
@@ -1050,7 +1015,7 @@ struct FineSlider: View {
                         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: valueText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                        .background(Color.primary.opacity(0.09), in: Capsule())
                 }
                 .accessibilityLabel("\(label) is \(valueText). Tik om exact in te stellen")
             }
@@ -1059,6 +1024,7 @@ struct FineSlider: View {
                     stepBy(-step)
                 }
                 Slider(value: $value, in: range, step: step)
+                    .tint(.primary)
                 StepButton(systemName: "plus", accessibilityLabel: "\(label) verhogen") {
                     stepBy(step)
                 }
@@ -1175,6 +1141,7 @@ struct EQBandColumn: View {
                 stepBand(by: 0.5)
             }
             Slider(value: $value, in: -12...12, step: 0.5)
+                .tint(.primary)
                 .rotationEffect(.degrees(-90))
                 .frame(width: 150, height: 30)
                 .frame(width: 32, height: 150)
@@ -1215,8 +1182,8 @@ struct EQBandColumn: View {
 struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .systemBlue
-        picker.activeTintColor = .systemBlue
+        picker.tintColor = .label
+        picker.activeTintColor = .label
         picker.prioritizesVideoDevices = false
         return picker
     }
@@ -1235,34 +1202,36 @@ struct GlassSegmented: View {
     @Namespace private var pillNamespace
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
     @AppStorage("animatiesVerminderen") private var reduceAnimations = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(options, id: \.value) { option in
                 Button {
-                    withAnimation(reduceAnimations ? nil : .spring(response: 0.42, dampingFraction: 0.78)) {
+                    withAnimation(reduceAnimations ? nil : .spring(response: 0.38, dampingFraction: 0.85)) {
                         selection = option.value
                     }
                 } label: {
                     Text(option.label)
                         .font(.subheadline.weight(selection == option.value ? .semibold : .regular))
-                        .foregroundStyle(selection == option.value ? Color.white : Color.primary)
+                        .foregroundStyle(selection == option.value
+                                         ? Color(.systemBackground)
+                                         : Color.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .background {
                             if selection == option.value {
                                 Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color.teal, Color(red: 0.0, green: 0.45, blue: 0.40)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
+                                    .fill(Color.primary)
                                     .overlay {
-                                        Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                                        Capsule().strokeBorder(
+                                            Color(.systemBackground).opacity(0.35),
+                                            lineWidth: 1
+                                        )
                                     }
-                                    .shadow(color: Color.teal.opacity(0.45), radius: 8, y: 3)
+                                    .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
                                     .matchedGeometryEffect(id: "selectiepil", in: pillNamespace)
                             }
                         }
@@ -1274,44 +1243,64 @@ struct GlassSegmented: View {
         }
         .padding(4)
         .background {
-            if liquidGlassOn {
-                Capsule().fill(.ultraThinMaterial)
-                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 1) }
-            } else {
-                Capsule().fill(Color(.tertiarySystemBackground))
-            }
+            Capsule()
+                .fill(liquidGlassOn
+                      ? (colorScheme == .dark
+                         ? Color.white.opacity(0.08)
+                         : Color.white.opacity(0.65))
+                      : Color(.tertiarySystemBackground))
+                .overlay {
+                    Capsule().strokeBorder(
+                        Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.12),
+                        lineWidth: 1
+                    )
+                }
         }
     }
 }
 
 // MARK: - Golfvorm-speler
 
-/// Golfvorm met teal balken; het gespeelde deel kleurt warm oranje.
-/// Sleep of tik om te scrubben.
+/// Golfvorm in zwart/wit-grijs; het gespeelde deel is vol
+/// zwart (dag) of wit (nacht). Eén Canvas-tekening die exact
+/// binnen de beschikbare breedte blijft en goedkoop hertekent.
 struct WaveformView: View {
     let peaks: [Float]
     let progress: Double
     var onScrub: (_ fraction: Double, _ finished: Bool) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let height = geometry.size.height
-            let barWidth = max(2, width / CGFloat(max(peaks.count, 1)) - 1.5)
-            HStack(alignment: .center, spacing: 1.5) {
-                ForEach(Array(peaks.enumerated()), id: \.offset) { index, peak in
-                    let fraction = peaks.isEmpty ? 0 : Double(index) / Double(peaks.count)
-                    RoundedRectangle(cornerRadius: barWidth / 2)
-                        .fill(fraction <= progress
-                              ? Color.orange
-                              : Color.teal.opacity(0.45))
-                        .frame(
-                            width: barWidth,
-                            height: max(4, CGFloat(peak) * height)
-                        )
+            Canvas { context, size in
+                guard !peaks.isEmpty else { return }
+                let spacing: CGFloat = 1.5
+                let barWidth = max(
+                    1,
+                    (size.width - spacing * CGFloat(peaks.count - 1))
+                        / CGFloat(peaks.count)
+                )
+                let played = colorScheme == .dark ? Color.white : Color.black
+                let rest = Color.primary.opacity(0.28)
+                for (index, peak) in peaks.enumerated() {
+                    let fraction = Double(index) / Double(peaks.count)
+                    let barHeight = max(4, CGFloat(peak) * size.height)
+                    let rect = CGRect(
+                        x: CGFloat(index) * (barWidth + spacing),
+                        y: (size.height - barHeight) / 2,
+                        width: barWidth,
+                        height: barHeight
+                    )
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: barWidth / 2),
+                        with: .color(fraction <= progress ? played : rest)
+                    )
                 }
             }
             .frame(width: width, height: height)
+            .clipped()
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -1330,6 +1319,70 @@ struct WaveformView: View {
     }
 }
 
+// MARK: - Voortgang (alleen dit deel ververst tijdens afspelen)
+
+/// Tijd + golfvorm/schuif in een eigen view die alleen de
+/// afspeelklok observeert: tijdens het spelen ververst alleen
+/// dit kleine deel, niet de hele app. Dat houdt alles op
+/// 60 fps of meer.
+struct PlayerProgressView: View {
+    @ObservedObject var model: AudioEditorModel
+    @ObservedObject var clock: PlaybackClock
+    @State private var scrubbing = false
+    @State private var scrubTime: Double = 0
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(timeString(scrubbing ? scrubTime : clock.currentTime))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(timeString(model.duration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if model.waveformPeaks.isEmpty {
+                Slider(
+                    value: Binding(
+                        get: { scrubbing ? scrubTime : clock.currentTime },
+                        set: { scrubTime = $0 }
+                    ),
+                    in: 0...max(model.duration, 0.01)
+                ) { editing in
+                    scrubbing = editing
+                    if editing {
+                        scrubTime = clock.currentTime
+                    } else {
+                        model.seek(to: scrubTime)
+                    }
+                }
+                .tint(.primary)
+            } else {
+                WaveformView(
+                    peaks: model.waveformPeaks,
+                    progress: model.duration > 0
+                        ? (scrubbing ? scrubTime : clock.currentTime) / model.duration
+                        : 0
+                ) { fraction, finished in
+                    scrubbing = !finished
+                    scrubTime = fraction * model.duration
+                    if finished {
+                        model.seek(to: scrubTime)
+                    }
+                }
+                .frame(height: 64)
+            }
+        }
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        return "\(total / 60):\(String(format: "%02d", total % 60))"
+    }
+}
+
 // MARK: - Ronde voortgangsring
 
 /// Draaiende glazen ring tijdens laden/bewaren.
@@ -1340,12 +1393,12 @@ struct ProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.teal.opacity(0.20), lineWidth: 4)
+                .stroke(Color.primary.opacity(0.18), lineWidth: 4)
             Circle()
                 .trim(from: 0, to: 0.72)
                 .stroke(
                     LinearGradient(
-                        colors: [Color.teal, Color.orange],
+                        colors: [Color.primary.opacity(0.45), Color.primary],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),

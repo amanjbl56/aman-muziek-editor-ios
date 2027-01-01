@@ -29,6 +29,7 @@ struct LibraryCard: View {
     @State private var confirmClearFolder = false
     @State private var confirmClearRecent = false
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
+    @Environment(\.colorScheme) private var colorScheme
 
     private var visibleItems: [LibraryItem] {
         let items: [LibraryItem]
@@ -78,9 +79,17 @@ struct LibraryCard: View {
             } else {
                 ForEach(visibleItems) { item in
                     row(for: item)
-                    if item.id != visibleItems.last?.id {
-                        Divider()
-                    }
+                        .padding(10)
+                        .background {
+                            RoundedRectangle(cornerRadius: 14)
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14).strokeBorder(
+                                        Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                                        lineWidth: 1
+                                    )
+                                }
+                        }
                 }
             }
 
@@ -102,22 +111,42 @@ struct LibraryCard: View {
                 .disabled(visibleItems.isEmpty && searchText.isEmpty)
             }
         }
-        .padding()
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if liquidGlassOn {
                 RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
+                    .fill(colorScheme == .dark
+                          ? Color.white.opacity(0.07)
+                          : Color.white.opacity(0.78))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 20)
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.14)]
+                                    : [Color.white, Color.black.opacity(0.16)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1.2
+                        )
                     }
             } else {
                 RoundedRectangle(cornerRadius: 20)
-                    .fill(Color(.secondarySystemBackground))
+                    .fill(Color(.systemBackground))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20).strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.14),
+                            lineWidth: 1
+                        )
+                    }
             }
         }
-        .shadow(color: .black.opacity(liquidGlassOn ? 0.12 : 0.06), radius: 14, y: 6)
+        // Eén zachte, diepe schaduw per kader (elevation), zodat
+        // de kaart mooi zweeft zonder fps te kosten.
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.60 : 0.16),
+            radius: 18, y: 9
+        )
         .confirmationDialog(
             "“\(itemToDelete?.title ?? "")” verwijderen?",
             isPresented: Binding(
@@ -199,6 +228,7 @@ struct LibraryCard: View {
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if !item.artist.isEmpty {
                     Text(item.artist)
                         .font(.caption)
@@ -211,8 +241,8 @@ struct LibraryCard: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay { Capsule().strokeBorder(Color.teal.opacity(0.50), lineWidth: 1) }
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.28), lineWidth: 1) }
                     }
                     Text("\(timeString(item.duration)) · \(dateString(item.createdAt))")
                         .font(.caption2)
@@ -222,7 +252,7 @@ struct LibraryCard: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Menu {
                 Button {
                     model.playLibraryItem(item)
@@ -262,11 +292,23 @@ struct LibraryCard: View {
         }
     }
 
+    /// Miniaturen worden één keer gedecodeerd en onthouden, in
+    /// plaats van bij elke schermverversing opnieuw van schijf.
+    private static let thumbCache = NSCache<NSString, UIImage>()
+
+    private func cachedThumb(for item: LibraryItem) -> UIImage? {
+        let key = item.id.uuidString as NSString
+        if let cached = Self.thumbCache.object(forKey: key) { return cached }
+        guard let coverURL = LibraryStore.coverURL(for: item),
+              let data = try? Data(contentsOf: coverURL),
+              let image = UIImage(data: data) else { return nil }
+        Self.thumbCache.setObject(image, forKey: key)
+        return image
+    }
+
     @ViewBuilder
     private func coverThumb(for item: LibraryItem) -> some View {
-        if let coverURL = LibraryStore.coverURL(for: item),
-           let data = try? Data(contentsOf: coverURL),
-           let image = UIImage(data: data) {
+        if let image = cachedThumb(for: item) {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
@@ -289,11 +331,15 @@ struct LibraryCard: View {
         return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
 
-    private func dateString(_ date: Date) -> String {
+    private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "nl_NL")
         formatter.dateStyle = .short
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private func dateString(_ date: Date) -> String {
+        Self.dateFormatter.string(from: date)
     }
 }
