@@ -1,23 +1,23 @@
 import SwiftUI
 import UIKit
 
-/// Player: een mooie plek voor al je muziek. Voeg in één keer al je
-/// muziek uit Bestanden toe (of geluid uit video's in Foto's) en
-/// speel alles makkelijk af met volgende/vorige, vooruit/terug
-/// schuiven, volume, shuffle en herhalen — ook via het
-/// Bedieningspaneel en het vergrendelscherm.
+/// Player: alleen je eigen muziek, helemaal los van de rest.
+/// Importeer met het plus-icoon rechtsboven muziek uit Bestanden
+/// of geluid uit video's in Foto's, tik op een nummer om te
+/// spelen, en gebruik volgende/vorige, vooruit/terug schuiven en
+/// volume — ook via het Bedieningspaneel en het
+/// vergrendelscherm. Muziek uit de Bibliotheek of Bewerken komt
+/// hier nooit vanzelf bij; alleen via het menu van een nummer kun
+/// je het bewerken of naar de Bibliotheek verplaatsen.
 struct PlayerView: View {
     @ObservedObject var model: AudioEditorModel
     /// Open een nummer in Bewerken (wisselt ook van tabblad).
     var onEdit: (LibraryItem) -> Void
 
-    @State private var filter = "alles" // alles / origineel / bewerkt
     @State private var searchText = ""
-    @State private var sortByName = false
-    @State private var showMultiImporter = false
-    @State private var showMultiPhotoPicker = false
+    @State private var showImporter = false
+    @State private var showPhotoPicker = false
     @State private var itemToRemove: LibraryItem?
-    @State private var itemToDelete: LibraryItem?
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
     @AppStorage("trillingenAan") private var hapticsOn = true
     @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
@@ -26,13 +26,11 @@ struct PlayerView: View {
 
     private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
+    /// Alleen de eigen Player-lijst, nieuwste eerst, eventueel
+    /// gefilterd door de zoekbalk. Geen segmenten of sortering.
     private var visibleItems: [LibraryItem] {
         var items = model.playerItems
-        switch filter {
-        case "origineel": items = items.filter { $0.kind == .original }
-        case "bewerkt": items = items.filter { $0.kind == .edited }
-        default: break
-        }
+            .sorted { $0.createdAt > $1.createdAt }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !query.isEmpty {
             items = items.filter {
@@ -40,11 +38,6 @@ struct PlayerView: View {
                     || $0.artist.lowercased().contains(query)
                     || $0.album.lowercased().contains(query)
             }
-        }
-        if sortByName {
-            items.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        } else {
-            items.sort { $0.createdAt > $1.createdAt }
         }
         return items
     }
@@ -56,7 +49,6 @@ struct PlayerView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            addCard
             if currentItem != nil || model.playbackMode == .player {
                 nowPlayingCard
             }
@@ -68,18 +60,39 @@ struct PlayerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .sheet(isPresented: $showMultiImporter) {
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("Importeren uit Bestanden", systemImage: "folder")
+                    }
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("Importeren uit Foto's", systemImage: "photo.on.rectangle")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.semibold))
+                }
+                .accessibilityLabel("Muziek importeren")
+                .disabled(model.isAddingToPlayer)
+            }
+        }
+        .sheet(isPresented: $showImporter) {
             MultiDocumentMusicPicker { files in
-                showMultiImporter = false
+                showImporter = false
                 if !files.isEmpty {
                     model.addFilesToPlayer(files)
                 }
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showMultiPhotoPicker) {
+        .sheet(isPresented: $showPhotoPicker) {
             MultiPhotoVideoPicker { files in
-                showMultiPhotoPicker = false
+                showPhotoPicker = false
                 if !files.isEmpty {
                     model.addFilesToPlayer(files)
                 }
@@ -100,70 +113,10 @@ struct PlayerView: View {
             }
             Button("Annuleer", role: .cancel) { itemToRemove = nil }
         } message: {
-            Text("Alleen uit de Player-lijst. Het nummer blijft in de Bibliotheek staan.")
-        }
-        .confirmationDialog(
-            "“\(itemToDelete?.title ?? "")” helemaal verwijderen?",
-            isPresented: Binding(
-                get: { itemToDelete != nil },
-                set: { if !$0 { itemToDelete = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Verwijder helemaal", role: .destructive) {
-                if let itemToDelete { model.deleteLibraryItem(itemToDelete) }
-                itemToDelete = nil
-            }
-            Button("Annuleer", role: .cancel) { itemToDelete = nil }
-        } message: {
-            Text("Het bestand en de hoesfoto worden uit de app verwijderd, ook uit de Bibliotheek. Dit kan niet ongedaan worden gemaakt.")
-        }
-    }
-
-    // MARK: - Muziek toevoegen
-
-    private var addCard: some View {
-        card {
-            HStack {
-                Label("Mijn muziek", systemImage: "music.note.list")
-                    .font(.headline)
-                    .foregroundStyle(accent)
-                Spacer()
-                Text("\(model.playerItemCount) nummers · \(FileSizeFormat.text(bytes: model.playerStorageBytes))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Text("Voeg in één keer al je muziek uit Bestanden toe. Tik daarna op een nummer om te spelen en gebruik volgende/vorige om door je muziek te gaan.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                Button {
-                    showMultiImporter = true
-                } label: {
-                    Label("Bestanden", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SoftProminentStyle())
-                Button {
-                    showMultiPhotoPicker = true
-                } label: {
-                    Label("Foto's", systemImage: "photo.on.rectangle.angled")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SoftProminentStyle())
-            }
-            .disabled(model.isAddingToPlayer)
-            if model.isAddingToPlayer {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(
-                        value: Double(model.playerAddDone),
-                        total: Double(max(model.playerAddTotal, 1))
-                    )
-                    .tint(accent)
-                    Text("Toevoegen… \(model.playerAddDone) van \(model.playerAddTotal)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+            if let itemToRemove, model.isPlayerOnly(itemToRemove) {
+                Text("Dit nummer staat alleen in de Player. Het wordt ook uit de app verwijderd. Dit kan niet ongedaan worden gemaakt.")
+            } else {
+                Text("Alleen uit de Player-lijst. Het nummer blijft in de Bibliotheek staan.")
             }
         }
     }
@@ -206,7 +159,7 @@ struct PlayerView: View {
                 .frame(height: 104)
             }
             PlayerProgressView(model: model, clock: model.clock)
-            HStack(spacing: 18) {
+            HStack(spacing: 24) {
                 Button {
                     model.shuffleOn.toggle()
                     haptic()
@@ -225,17 +178,6 @@ struct PlayerView: View {
                 }
                 .accessibilityLabel("Vorige nummer")
                 Button {
-                    model.seek(to: max(0, model.currentTime - model.skipSeconds))
-                } label: {
-                    VStack(spacing: 1) {
-                        Image(systemName: "gobackward")
-                            .font(.title3)
-                        Text("\(Int(model.skipSeconds))s")
-                            .font(.caption2.monospacedDigit())
-                    }
-                }
-                .accessibilityLabel("\(Int(model.skipSeconds)) seconden terug")
-                Button {
                     model.playerTogglePlayPause()
                     haptic()
                 } label: {
@@ -247,17 +189,6 @@ struct PlayerView: View {
                 }
                 .buttonStyle(GlassPressStyle())
                 .accessibilityLabel(model.isPlaying ? "Pauzeren" : "Afspelen")
-                Button {
-                    model.seek(to: min(model.duration, model.currentTime + model.skipSeconds))
-                } label: {
-                    VStack(spacing: 1) {
-                        Image(systemName: "goforward")
-                            .font(.title3)
-                        Text("\(Int(model.skipSeconds))s")
-                            .font(.caption2.monospacedDigit())
-                    }
-                }
-                .accessibilityLabel("\(Int(model.skipSeconds)) seconden vooruit")
                 Button {
                     model.playerNext()
                     haptic()
@@ -302,70 +233,65 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - Afspeellijst
+    // MARK: - Mijn muziek
 
     private var listCard: some View {
         card {
             HStack {
-                Label("Afspeellijst", systemImage: "list.bullet")
+                Label("Mijn muziek", systemImage: "music.note.list")
                     .font(.headline)
                     .foregroundStyle(accent)
                 Spacer()
-                Menu {
-                    Button {
-                        sortByName = false
-                    } label: {
-                        Label("Nieuwste eerst", systemImage: sortByName ? "" : "checkmark")
-                    }
-                    Button {
-                        sortByName = true
-                    } label: {
-                        Label("Op naam (A–Z)", systemImage: sortByName ? "checkmark" : "")
-                    }
-                } label: {
-                    Label(sortByName ? "Naam" : "Datum", systemImage: "arrow.up.arrow.down")
-                        .font(.subheadline)
+                if !model.playerItems.isEmpty {
+                    Text(model.playerItemCount == 1
+                         ? "1 nummer"
+                         : "\(model.playerItemCount) nummers")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
-            GlassSegmented(
-                options: [("alles", "Alles"), ("origineel", "Origineel"), ("bewerkt", "Bewerkt")],
-                selection: $filter
-            )
-            TextField("Zoek op titel, artiest of album", text: $searchText)
-                .textFieldStyle(.roundedBorder)
-            HStack(spacing: 12) {
-                Button {
-                    model.playAllInPlayer(visibleItems)
-                    haptic()
-                } label: {
-                    Label("Alles spelen", systemImage: "play.fill")
-                        .frame(maxWidth: .infinity)
+            if model.isAddingToPlayer {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(
+                        value: Double(model.playerAddDone),
+                        total: Double(max(model.playerAddTotal, 1))
+                    )
+                    .tint(accent)
+                    Text("Importeren… \(model.playerAddDone) van \(model.playerAddTotal)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(SoftProminentStyle())
-                .disabled(visibleItems.isEmpty)
-                Button {
-                    model.shuffleOn = true
-                    model.playAllInPlayer(visibleItems)
-                    haptic()
-                } label: {
-                    Label("Shuffle", systemImage: "shuffle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SoftBorderedStyle())
-                .disabled(visibleItems.isEmpty)
             }
-            if visibleItems.isEmpty {
-                Text(searchText.isEmpty
-                     ? "Nog geen muziek in de Player. Tik hierboven op Bestanden en kies in één keer al je muziek."
-                     : "Niets gevonden voor “\(searchText)”.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
+            if model.playerItems.isEmpty {
+                if !model.isAddingToPlayer {
+                    VStack(spacing: 8) {
+                        Image(systemName: "music.note")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Nog geen muziek in de Player.")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Tik rechtsboven op + om muziek uit Bestanden of Foto's te importeren.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
             } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(visibleItems) { item in
-                        row(for: item)
+                TextField("Zoek op titel, artiest of album", text: $searchText)
+                    .textFieldStyle(.roundedBorder)
+                if visibleItems.isEmpty {
+                    Text("Niets gevonden voor “\(searchText)”.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(visibleItems) { item in
+                            row(for: item)
+                        }
                     }
                 }
             }
@@ -387,20 +313,11 @@ struct PlayerView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                HStack(spacing: 6) {
-                    if item.kind == .edited {
-                        Text("Bewerkt")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(accent.opacity(0.16), in: Capsule())
-                            .foregroundStyle(accent)
-                    }
-                    Text("\(timeString(item.duration)) · \(FileSizeFormat.text(bytes: LibraryStore.fileSize(for: item)))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                Text(timeString(item.duration))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             if isCurrent {
@@ -408,35 +325,26 @@ struct PlayerView: View {
             }
             Menu {
                 Button {
-                    model.playInPlayer(item, queue: visibleItems)
-                } label: {
-                    Label("Afspelen", systemImage: "play.fill")
-                }
-                Button {
                     onEdit(item)
                 } label: {
                     Label("Bewerken", systemImage: "slider.horizontal.3")
                 }
-                if let url = LibraryStore.fileURL(for: item) {
-                    ShareLink(item: url) {
-                        Label("Deel / bewaar", systemImage: "square.and.arrow.up")
-                    }
+                Button {
+                    model.movePlayerItemToLibrary(item)
+                } label: {
+                    Label("Verplaatsen naar Bibliotheek", systemImage: "folder")
                 }
                 Button(role: .destructive) {
                     itemToRemove = item
                 } label: {
-                    Label("Uit Player verwijderen", systemImage: "minus.circle")
-                }
-                Button(role: .destructive) {
-                    itemToDelete = item
-                } label: {
-                    Label("Helemaal verwijderen", systemImage: "trash")
+                    Label("Verwijderen uit Player", systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
+            .accessibilityLabel("Meer opties voor \(item.title)")
         }
         .padding(10)
         .background {

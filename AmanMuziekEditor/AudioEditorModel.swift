@@ -208,6 +208,18 @@ final class AudioEditorModel: ObservableObject {
     @Published private(set) var playerAddTotal: Int = 0
     /// Wachtrij van de Player (item-id's in afspeelvolgorde).
     private var playerQueue: [UUID] = []
+    /// De Player is losgekoppeld van de Bibliotheek: alleen deze
+    /// nummers staan in de Player-lijst. Nieuwe nummers komen er
+    /// alleen bij als je ze in de Player zelf importeert (plus
+    /// rechtsboven); muziek uit Bewerken/Bibliotheek komt er nooit
+    /// vanzelf bij. Bewaard in UserDefaults, zie
+    /// loadPlayerMembership() voor de migratie vanaf v5.
+    @Published private(set) var playerItemIDs: Set<UUID> = []
+    /// Nummers die alleen in de Player staan: daar geïmporteerd en
+    /// nog niet naar de Bibliotheek verplaatst. Deze zijn onzichtbaar
+    /// in Origineel/Bewerkt/Recent en worden ook niet meegeteld of
+    /// meegewist met die mappen.
+    @Published private(set) var playerOnlyItemIDs: Set<UUID> = []
 
     // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
     @Published var metaTitle: String = "" { didSet { scheduleNowPlayingUpdate() } }
@@ -278,6 +290,7 @@ final class AudioEditorModel: ObservableObject {
             }
         }
         libraryItems = LibraryStore.loadItems()
+        loadPlayerMembership()
         loadCopiedAndPresets()
         loadLastSettings()
         applySettings()
@@ -1183,18 +1196,21 @@ final class AudioEditorModel: ObservableObject {
 
     // MARK: - Bibliotheek (Origineel / Bewerkt / Recent)
 
+    // Player-eigen nummers (alleen in de Player geïmporteerd)
+    // horen niet in de Bibliotheek, tot je ze er zelf naartoe
+    // verplaatst vanuit de Player.
     var originalItems: [LibraryItem] {
-        libraryItems.filter { $0.kind == .original }
+        libraryItems.filter { $0.kind == .original && !playerOnlyItemIDs.contains($0.id) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
     var editedItems: [LibraryItem] {
-        libraryItems.filter { $0.kind == .edited }
+        libraryItems.filter { $0.kind == .edited && !playerOnlyItemIDs.contains($0.id) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
     var recentItems: [LibraryItem] {
-        libraryItems.filter { $0.lastOpenedAt != nil }
+        libraryItems.filter { $0.lastOpenedAt != nil && !playerOnlyItemIDs.contains($0.id) }
             .sorted { ($0.lastOpenedAt ?? .distantPast) > ($1.lastOpenedAt ?? .distantPast) }
     }
 
@@ -1319,6 +1335,9 @@ final class AudioEditorModel: ObservableObject {
         LibraryStore.deleteFiles(for: item)
         libraryItems.removeAll { $0.id == item.id }
         playerQueue.removeAll { $0 == item.id }
+        playerItemIDs.remove(item.id)
+        playerOnlyItemIDs.remove(item.id)
+        persistPlayerMembership()
         if currentPlayerItemID == item.id { currentPlayerItemID = nil }
         persistLibrary()
         if currentItemID == item.id || currentSourceItemID == item.id {
@@ -1329,10 +1348,16 @@ final class AudioEditorModel: ObservableObject {
 
     /// Maak een hele map leeg (met bevestiging in de UI).
     func clearFolder(_ kind: LibraryItem.Kind) {
-        let doomed = libraryItems.filter { $0.kind == kind }
+        // Player-eigen nummers staan los van de Bibliotheek en
+        // worden dus nooit meegewist met een map.
+        let doomed = libraryItems.filter {
+            $0.kind == kind && !playerOnlyItemIDs.contains($0.id)
+        }
         for item in doomed { LibraryStore.deleteFiles(for: item) }
-        libraryItems.removeAll { $0.kind == kind }
+        libraryItems.removeAll { item in doomed.contains { $0.id == item.id } }
         playerQueue.removeAll { id in doomed.contains { $0.id == id } }
+        for item in doomed { playerItemIDs.remove(item.id) }
+        persistPlayerMembership()
         if let currentPlayerItemID, doomed.contains(where: { $0.id == currentPlayerItemID }) {
             self.currentPlayerItemID = nil
         }
@@ -1377,15 +1402,14 @@ final class AudioEditorModel: ObservableObject {
     /// Totale grootte van een map in de bibliotheek, in bytes
     /// (wordt in de UI alleen als MB/KB getoond).
     func storageBytes(for kind: LibraryItem.Kind) -> Int64 {
-        libraryItems.filter { $0.kind == kind }
+        libraryItems.filter { $0.kind == kind && !playerOnlyItemIDs.contains($0.id) }
             .reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
     }
 
     /// Aantal nummers in de Player en hun totale grootte.
-    var playerItemCount: Int { libraryItems.filter { $0.inPlayer }.count }
+    var playerItemCount: Int { playerItems.count }
     var playerStorageBytes: Int64 {
-        libraryItems.filter { $0.inPlayer }
-            .reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
+        playerItems.reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
     }
 
     /// Ruim tijdelijke bestanden op (renders/importkopieën).
@@ -1449,9 +1473,56 @@ final class AudioEditorModel: ObservableObject {
 
     // MARK: - Player (afspeellijst met volgende/vorige)
 
-    /// Alle nummers die in de Player staan (Origineel + Bewerkt).
+    /// Alle nummers die in de Player staan: alleen wat daar zelf
+    /// is geïmporteerd (plus, na de migratie, wat er in v5 al in
+    /// stond). Bibliotheek-muziek komt hier nooit vanzelf bij.
     var playerItems: [LibraryItem] {
-        libraryItems.filter { $0.inPlayer }
+        libraryItems.filter { playerItemIDs.contains($0.id) }
+    }
+
+    func isInPlayer(_ item: LibraryItem) -> Bool {
+        playerItemIDs.contains(item.id)
+    }
+
+    /// true als het nummer alleen in de Player staat (daar
+    /// geïmporteerd en nog niet naar de Bibliotheek verplaatst).
+    func isPlayerOnly(_ item: LibraryItem) -> Bool {
+        playerOnlyItemIDs.contains(item.id)
+    }
+
+    /// Laad welke nummers van de Player zijn, of migreer vanaf v5.
+    /// Migratie: wat in v5 in de Player stond (inPlayer) blijft in
+    /// de Player staan, en alles blijft ook in de Bibliotheek
+    /// zoals het was — er wordt niets toegevoegd of verwijderd.
+    /// Vanaf nu bepaalt alleen deze id-lijst de Player, zodat een
+    /// nieuw Bibliotheek-nummer (import in Bewerken of een
+    /// bewaarde bewerking, die inPlayer standaard aan hebben) er
+    /// niet meer vanzelf in verschijnt.
+    private func loadPlayerMembership() {
+        let defaults = UserDefaults.standard
+        let existing = Set(libraryItems.map { $0.id })
+        if defaults.bool(forKey: "playerLosgekoppeldV6"),
+           defaults.object(forKey: "playerNummersV6") != nil {
+            playerItemIDs = Set(
+                (defaults.stringArray(forKey: "playerNummersV6") ?? [])
+                    .compactMap { UUID(uuidString: $0) }
+            ).intersection(existing)
+            playerOnlyItemIDs = Set(
+                (defaults.stringArray(forKey: "playerAlleenNummersV6") ?? [])
+                    .compactMap { UUID(uuidString: $0) }
+            ).intersection(existing)
+        } else {
+            playerItemIDs = Set(libraryItems.filter { $0.inPlayer }.map { $0.id })
+            playerOnlyItemIDs = []
+            defaults.set(true, forKey: "playerLosgekoppeldV6")
+            persistPlayerMembership()
+        }
+    }
+
+    private func persistPlayerMembership() {
+        let defaults = UserDefaults.standard
+        defaults.set(playerItemIDs.map { $0.uuidString }, forKey: "playerNummersV6")
+        defaults.set(playerOnlyItemIDs.map { $0.uuidString }, forKey: "playerAlleenNummersV6")
     }
 
     /// Speel een nummer in de Player met de gegeven wachtrij
@@ -1472,17 +1543,20 @@ final class AudioEditorModel: ObservableObject {
     }
 
     func playerTogglePlayPause() {
-        if playbackMode != .player {
-            // Er speelt (of staat) iets uit Bewerken: neem het over
-            // in de Player als het een bibliotheeknummer is.
-            if let currentItemID,
-               let item = libraryItems.first(where: { $0.id == currentItemID }) {
-                playInPlayer(item, queue: playerItems)
-                return
-            }
+        if playbackMode == .player {
+            togglePlayPause()
             return
         }
-        togglePlayPause()
+        // Er staat nog een Player-nummer klaar: speel dat in de
+        // Player. Anders gewoon de gedeelde afspeeltoestand
+        // omzetten, zodat er nooit dubbele audio speelt.
+        if let currentPlayerItemID,
+           let item = libraryItems.first(where: { $0.id == currentPlayerItemID }),
+           playerItemIDs.contains(item.id) {
+            playInPlayer(item, queue: playerItems)
+            return
+        }
+        if hasFile { togglePlayPause() }
     }
 
     func playerNext() {
@@ -1564,7 +1638,8 @@ final class AudioEditorModel: ObservableObject {
     /// Wachtrij zonder verwijderde/verborgen nummers.
     private func validPlayerQueue() -> [UUID] {
         let valid = playerQueue.filter { id in
-            libraryItems.contains { $0.id == id && $0.inPlayer }
+            playerItemIDs.contains(id)
+                && libraryItems.contains { $0.id == id }
         }
         return valid.isEmpty ? playerItems.map { $0.id } : valid
     }
@@ -1587,8 +1662,9 @@ final class AudioEditorModel: ObservableObject {
                 libraryItems[index].duration = duration
                 persistLibrary()
             }
-            markOpened(item.id)
-            UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
+            // Bewust geen markOpened/huidigItem: spelen in de
+            // Player zet niets in Recent en opent niets in
+            // Bewerken bij de volgende start. De Player staat los.
             applySettings()
             updateNowPlaying()
             if autoplay { play() }
@@ -1597,19 +1673,62 @@ final class AudioEditorModel: ObservableObject {
         }
     }
 
-    /// Alleen uit de Player-lijst halen; het bestand blijft in de
-    /// Bibliotheek (Origineel/Bewerkt) staan.
+    /// Uit de Player-lijst halen. Staat het nummer ook in de
+    /// Bibliotheek (uit v5), dan blijft het daar gewoon staan.
+    /// Staat het alleen in de Player, dan wordt het bestand ook
+    /// uit de app verwijderd — anders zou het nergens meer te
+    /// vinden zijn. De UI waarschuwt daar vooraf voor.
     func removeFromPlayer(_ item: LibraryItem) {
-        if let index = libraryItems.firstIndex(where: { $0.id == item.id }) {
-            libraryItems[index].inPlayer = false
-            persistLibrary()
-        }
+        let wasPlayerOnly = playerOnlyItemIDs.contains(item.id)
+        playerItemIDs.remove(item.id)
+        playerOnlyItemIDs.remove(item.id)
+        persistPlayerMembership()
         playerQueue.removeAll { $0 == item.id }
         if currentPlayerItemID == item.id {
             pause()
             currentPlayerItemID = nil
         }
-        statusMessage = "“\(item.title)” is uit de Player verwijderd. Het staat nog in de Bibliotheek."
+        if wasPlayerOnly {
+            LibraryStore.deleteFiles(for: item)
+            libraryItems.removeAll { $0.id == item.id }
+            persistLibrary()
+            if currentItemID == item.id || currentSourceItemID == item.id {
+                clearEditor()
+            }
+            statusMessage = "“\(item.title)” is uit de Player verwijderd."
+        } else {
+            if let index = libraryItems.firstIndex(where: { $0.id == item.id }) {
+                libraryItems[index].inPlayer = false
+                persistLibrary()
+            }
+            statusMessage = "“\(item.title)” is uit de Player verwijderd. Het staat nog in de Bibliotheek."
+        }
+    }
+
+    /// Verplaats een Player-nummer naar de Bibliotheek (map
+    /// Origineel) en haal het uit de Player. Alleen als je dit
+    /// zelf kiest in het menu van het nummer; verder hebben
+    /// Player en Bibliotheek niets met elkaar te maken. Stond het
+    /// nummer al in de Bibliotheek (uit v5), dan gaat het alleen
+    /// uit de Player.
+    func movePlayerItemToLibrary(_ item: LibraryItem) {
+        guard playerItemIDs.contains(item.id) else { return }
+        let wasPlayerOnly = playerOnlyItemIDs.contains(item.id)
+        playerItemIDs.remove(item.id)
+        playerOnlyItemIDs.remove(item.id)
+        persistPlayerMembership()
+        playerQueue.removeAll { $0 == item.id }
+        if currentPlayerItemID == item.id {
+            pause()
+            currentPlayerItemID = nil
+        }
+        if let index = libraryItems.firstIndex(where: { $0.id == item.id }) {
+            libraryItems[index].inPlayer = false
+            persistLibrary()
+        }
+        statusMessage = wasPlayerOnly
+            ? "“\(item.title)” staat nu in de Bibliotheek (map Origineel) en niet meer in de Player."
+            : "“\(item.title)” stond al in de Bibliotheek en is uit de Player gehaald."
     }
 
     /// Voeg meerdere bestanden toe aan de Player (uit Bestanden of
@@ -1685,13 +1804,20 @@ final class AudioEditorModel: ObservableObject {
         }
         if let duplicate {
             try? FileManager.default.removeItem(at: copiedURL)
-            if !duplicate.inPlayer,
-               let index = libraryItems.firstIndex(where: { $0.id == duplicate.id }) {
+            if playerItemIDs.contains(duplicate.id) {
+                // Staat al in de Player: geen dubbele rij.
+                return .duplicate
+            }
+            // Hetzelfde bestand staat al in de Bibliotheek en je
+            // importeert het nu zelf in de Player: zet het in de
+            // Player-lijst in plaats van een tweede kopie te maken.
+            playerItemIDs.insert(duplicate.id)
+            persistPlayerMembership()
+            if let index = libraryItems.firstIndex(where: { $0.id == duplicate.id }) {
                 libraryItems[index].inPlayer = true
                 persistLibrary()
-                return .added
             }
-            return .duplicate
+            return .added
         }
 
         let metadata = await AudioImporter.readMetadata(sourceURL: copiedURL)
@@ -1742,6 +1868,11 @@ final class AudioEditorModel: ObservableObject {
             formatLabel: ext.uppercased(), inPlayer: true
         )
         libraryItems.append(item)
+        // Alleen van de Player: onzichtbaar in de Bibliotheek tot
+        // je het zelf verplaatst via het menu van het nummer.
+        playerItemIDs.insert(item.id)
+        playerOnlyItemIDs.insert(item.id)
+        persistPlayerMembership()
         persistLibrary()
         return .added
     }

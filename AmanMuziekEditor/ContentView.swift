@@ -197,7 +197,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Text("Aman Muziek Editor · versie 5.0")
+                    Text("Aman Muziek Editor · versie \(appVersion)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
@@ -315,291 +315,145 @@ struct ContentView: View {
     }
 
     // MARK: - Tabblad Instellingen
+    //
+    // Rustige iOS-stijl: gegroepeerde lijst met kleine
+    // hoofdletter-sectiekoppen, kaarten met grote afgeronde
+    // hoeken, gekleurde icoon-tegels en grijze waarden met
+    // chevron. Alles wat vroeger uitgeklapt in één kader stond,
+    // zit nu in subpagina's (push via NavigationStack, dus met
+    // soepele animatie en swipe-terug); alleen liquid glass
+    // staat ook direct als schakelaar in de hoofdlijst.
+    // Waarden in de hoofdlijst lezen dezelfde @AppStorage- en
+    // model-properties als de subpagina's, dus ze werken meteen
+    // bij na een wijziging.
+
+    private enum SettingsPage: Hashable {
+        case weergave
+        case muziekLoop
+        case onderbalk
+        case bewaren
+        case afspelen
+        case opslag
+        case info
+    }
+
+    private var appearanceLabel: String {
+        appearanceMode == "dag" ? "Dag"
+            : appearanceMode == "nacht" ? "Nacht"
+            : "Automatisch"
+    }
+
+    private var appVersion: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        if let version, !version.isEmpty, !version.contains("$(") {
+            return version
+        }
+        return "6.0"
+    }
+
+    private var tabOrderValue: String {
+        tabOrder
+            .map { id in Self.tabInfo.first { $0.id == id }?.title ?? id }
+            .joined(separator: " · ")
+    }
 
     private var settingsTab: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(spacing: 14) {
-                    card {
-                        sectionTitle("Weergave", systemImage: "circle.lefthalf.filled")
-                        GlassSegmented(
-                            options: [("automatisch", "Automatisch"), ("dag", "Dag"), ("nacht", "Nacht")],
-                            selection: $appearanceMode
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    settingsGroup("WEERGAVE") {
+                        settingsNavRow(
+                            page: .weergave,
+                            icon: "circle.lefthalf.filled",
+                            color: .purple,
+                            title: "Weergave",
+                            value: "\(AppThemes.theme(id: themeID).name) · \(appearanceLabel)"
                         )
-                        Text(appearanceMode == "automatisch"
-                             ? "De app volgt de dag/nacht-stand van je iPhone."
-                             : appearanceMode == "dag"
-                             ? "Altijd lichte weergave."
-                             : "Altijd donkere weergave.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Toggle("Liquid glass", isOn: $liquidGlassOn)
-                            .font(.subheadline)
-                        Text(liquidGlassOn
-                             ? "Panelen en onderbalk zijn van gekleurd glas in je thema, met een duidelijke rand."
-                             : "Panelen en onderbalk zijn vaste, ondoorzichtige vlakken.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Thema")
-                                .font(.subheadline)
-                            LazyVGrid(
-                                columns: [GridItem(.flexible()), GridItem(.flexible())],
-                                spacing: 10
-                            ) {
-                                ForEach(AppThemes.all) { theme in
-                                    themeCard(theme)
-                                }
-                            }
-                            Text("Kies een thema met eigen kleuren. Elk thema heeft een dag- en nachtversie en werkt met liquid glass aan of uit.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Kleursterkte")
-                                .font(.subheadline)
-                            GlassSegmented(
-                                options: [("zacht", "Zacht"), ("normaal", "Normaal"), ("fel", "Fel")],
-                                selection: $colorIntensityRaw
+                        settingsDivider
+                        settingsToggleRow(
+                            icon: "drop.fill",
+                            color: .cyan,
+                            title: "Liquid glass",
+                            isOn: $liquidGlassOn
+                        )
+                    }
+
+                    settingsGroup("AFSPELEN") {
+                        settingsNavRow(
+                            page: .muziekLoop,
+                            icon: "waveform.path",
+                            color: .pink,
+                            title: "Muziek-loop",
+                            value: loopMode.name
+                        )
+                        settingsDivider
+                        settingsNavRow(
+                            page: .afspelen,
+                            icon: "play.fill",
+                            color: .green,
+                            title: "Afspelen",
+                            value: "\(Int(model.skipSeconds)) s stap"
+                        )
+                    }
+
+                    settingsGroup("BEWAREN") {
+                        settingsNavRow(
+                            page: .bewaren,
+                            icon: "square.and.arrow.down.fill",
+                            color: .blue,
+                            title: "Bewaren",
+                            value: defaultFormat == "wav"
+                                ? "WAV"
+                                : "MP3 · \(model.mp3Bitrate) kbps"
+                        )
+                    }
+
+                    settingsGroup("ALGEMEEN") {
+                        settingsNavRow(
+                            page: .onderbalk,
+                            icon: "rectangle.bottomthird.inset.filled",
+                            color: .teal,
+                            title: "Volgorde onderbalk",
+                            value: tabOrderValue
+                        )
+                    }
+
+                    settingsGroup("OPSLAG") {
+                        settingsNavRow(
+                            page: .opslag,
+                            icon: "internaldrive.fill",
+                            color: .orange,
+                            title: "Opslag",
+                            value: FileSizeFormat.text(
+                                bytes: storageOriginal + storageEdited
                             )
-                        }
-                        Toggle("Zachte gloed in achtergrond", isOn: $coverGlowOn)
-                            .font(.subheadline)
-                        Toggle("Golfvorm tonen bij afspelen", isOn: $showWaveform)
-                            .font(.subheadline)
-                        Toggle("Trillingen bij knoppen", isOn: $hapticsOn)
-                            .font(.subheadline)
-                        Toggle("Animaties verminderen", isOn: $reduceAnimations)
-                            .font(.subheadline)
+                        )
                     }
 
-                    card {
-                        sectionTitle("Muziek-loop", systemImage: "waveform.path")
-                        Text("Een prachtige visualisatie die meebeweegt op de muziek, in Bewerken én in de Player. Kies de mode die jij het mooist vindt; hij wordt meteen toegepast.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        ForEach(LoopMode.allCases) { mode in
-                            Button {
-                                loopModeRaw = mode.rawValue
-                                if hapticsOn {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    if mode == .uit {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color(.tertiarySystemBackground))
-                                            .frame(width: 76, height: 42)
-                                            .overlay {
-                                                Image(systemName: "eye.slash")
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                    } else {
-                                        LoopVisualizerView(mode: mode, isPlaying: false, preview: true)
-                                            .frame(width: 76, height: 42)
-                                    }
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(mode.name)
-                                            .font(.subheadline.weight(loopMode == mode ? .semibold : .regular))
-                                            .foregroundStyle(.primary)
-                                        if loopMode == mode {
-                                            Text("Gekozen")
-                                                .font(.caption2)
-                                                .foregroundStyle(accent)
-                                        }
-                                    }
-                                    Spacer()
-                                    if loopMode == mode {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(accent)
-                                            .font(.title3)
-                                    }
-                                }
-                                .padding(8)
-                                .background {
-                                    RoundedRectangle(cornerRadius: 14)
-                                        .fill(loopMode == mode
-                                              ? accent.opacity(0.12)
-                                              : Color.clear)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 14).strokeBorder(
-                                                loopMode == mode ? accent : Color.primary.opacity(0.10),
-                                                lineWidth: loopMode == mode ? 2 : 1
-                                            )
-                                        }
-                                }
-                                .contentShape(RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(SoftPressStyle())
-                            .accessibilityLabel("Muziek-loop \(mode.name)\(loopMode == mode ? ", gekozen" : "")")
-                            .accessibilityAddTraits(loopMode == mode ? .isSelected : [])
-                        }
-                        Text("De loop reageert op het echte geluidsniveau van je muziek en pauzeert rustig mee. Met “Animaties verminderen” aan blijft hij stilstaand.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    card {
-                        sectionTitle("Onderbalk", systemImage: "rectangle.bottomthird.inset.filled")
-                        Text("Sleep de opties met het handvat rechts in de volgorde die jij mooi vindt, bijvoorbeeld Bewerken op de plaats van Bibliotheek. De onderbalk verandert meteen mee.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        List {
-                            ForEach(tabOrder, id: \.self) { tabID in
-                                let info = Self.tabInfo.first { $0.id == tabID }
-                                HStack(spacing: 12) {
-                                    Image(systemName: info?.icon ?? "circle")
-                                        .foregroundStyle(accent)
-                                        .frame(width: 28)
-                                    Text(info?.title ?? tabID)
-                                        .font(.subheadline)
-                                    Spacer()
-                                    if selectedTab == tabID {
-                                        Text("Nu open")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(accent.opacity(0.16), in: Capsule())
-                                            .foregroundStyle(accent)
-                                    }
-                                }
-                                .listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4))
-                            }
-                            .onMove { source, destination in
-                                var order = tabOrder
-                                order.move(fromOffsets: source, toOffset: destination)
-                                tabOrderRaw = order.joined(separator: ",")
-                                if hapticsOn {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                }
-                            }
-                        }
-                        .listStyle(.plain)
-                        .scrollDisabled(true)
-                        .frame(height: CGFloat(tabOrder.count) * 52)
-                        .environment(\.editMode, .constant(.active))
-                        Button {
-                            tabOrderRaw = Self.defaultTabOrder
-                        } label: {
-                            Label("Standaardvolgorde herstellen", systemImage: "arrow.counterclockwise")
-                        }
-                        .disabled(tabOrderRaw == Self.defaultTabOrder)
-                        Text("Standaard: Bewerken · Bibliotheek · Player · Instellingen.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    card {
-                        sectionTitle("Bewaren", systemImage: "square.and.arrow.down")
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Standaardformaat")
-                                .font(.subheadline)
-                            GlassSegmented(
-                                options: [("mp3", "MP3"), ("wav", "WAV")],
-                                selection: $defaultFormat
-                            )
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("MP3-kwaliteit")
-                                .font(.subheadline)
-                            Picker("MP3-kwaliteit", selection: $model.mp3Bitrate) {
-                                Text("128 kbps").tag(128)
-                                Text("192 kbps").tag(192)
-                                Text("320 kbps").tag(320)
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        Toggle("Normaliseren standaard aan", isOn: $model.normalize)
-                            .font(.subheadline)
-                        Stepper("Fade-in standaard: \(Self.decimal(model.fadeIn)) s",
-                                value: $model.fadeIn, in: 0...10, step: 0.5)
-                            .font(.subheadline)
-                        Stepper("Fade-out standaard: \(Self.decimal(model.fadeOut)) s",
-                                value: $model.fadeOut, in: 0...10, step: 0.5)
-                            .font(.subheadline)
-                    }
-
-                    card {
-                        sectionTitle("Afspelen", systemImage: "play.circle")
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Terug/vooruit stap")
-                                .font(.subheadline)
-                            Picker("Terug/vooruit stap", selection: $model.skipSeconds) {
-                                Text("5 s").tag(5.0)
-                                Text("10 s").tag(10.0)
-                                Text("15 s").tag(15.0)
-                                Text("30 s").tag(30.0)
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        Text("Muziek blijft spelen met het scherm uit en is te bedienen via het Bedieningspaneel, het vergrendelscherm en AirPlay (knop bij Afspelen).")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    card {
-                        sectionTitle("Opslag", systemImage: "internaldrive")
-                        HStack {
-                            Text("Map Origineel")
-                            Spacer()
-                            Text(FileSizeFormat.text(bytes: storageOriginal))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        .font(.subheadline)
-                        HStack {
-                            Text("Player (\(model.playerItemCount) nummers)")
-                            Spacer()
-                            Text(FileSizeFormat.text(bytes: model.playerStorageBytes))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        .font(.subheadline)
-                        HStack {
-                            Text("Map Bewerkt")
-                            Spacer()
-                            Text(FileSizeFormat.text(bytes: storageEdited))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        .font(.subheadline)
-                        Button {
-                            model.clearRecent()
-                        } label: {
-                            Label("Wis recente muziek", systemImage: "clock.arrow.circlepath")
-                        }
-                        Button {
-                            model.clearTemporaryFiles()
-                        } label: {
-                            Label("Tijdelijke bestanden opruimen", systemImage: "trash")
-                        }
-                        Text("Recent wissen verwijdert geen muziek; je mappen blijven staan.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    card {
-                        sectionTitle("Instellingen terugzetten", systemImage: "arrow.counterclockwise")
-                        Button(role: .destructive) {
+                    settingsGroup("INFO") {
+                        settingsNavRow(
+                            page: .info,
+                            icon: "info.circle.fill",
+                            color: .indigo,
+                            title: "Info",
+                            value: appVersion
+                        )
+                        settingsDivider
+                        settingsActionRow(
+                            icon: "arrow.counterclockwise",
+                            color: .red,
+                            title: "Alle instellingen terugzetten",
+                            destructive: true
+                        ) {
                             showResetSettingsConfirm = true
-                        } label: {
-                            Label("Alle instellingen terugzetten", systemImage: "arrow.counterclockwise")
                         }
-                        Text("Tempo, pitch, equalizer, volume, fades en weergave gaan terug naar normaal. Je muziek wordt niet verwijderd.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
 
-                    VStack(spacing: 2) {
-                        Text("Aman Muziek Editor · versie 5.0")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Text("@Aman 👑")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
+                    Text("@Aman 👑")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
@@ -609,6 +463,9 @@ struct ContentView: View {
             .background { appBackground }
             .navigationTitle("Instellingen")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: SettingsPage.self) { page in
+                settingsDestination(page)
+            }
             .onAppear { refreshStorage() }
             .confirmationDialog(
                 "Alle instellingen terugzetten?",
@@ -642,6 +499,595 @@ struct ContentView: View {
                 Text("Je muziek in Origineel en Bewerkt blijft gewoon staan.")
             }
         }
+    }
+
+    @ViewBuilder
+    private func settingsDestination(_ page: SettingsPage) -> some View {
+        switch page {
+        case .weergave: weergaveSettingsPage
+        case .muziekLoop: muziekLoopSettingsPage
+        case .onderbalk: onderbalkSettingsPage
+        case .bewaren: bewarenSettingsPage
+        case .afspelen: afspelenSettingsPage
+        case .opslag: opslagSettingsPage
+        case .info: infoSettingsPage
+        }
+    }
+
+    // MARK: Instellingen-subpagina's
+
+    private var weergaveSettingsPage: some View {
+        SettingsSubpage(title: "Weergave") {
+            settingsScroll {
+                settingsGroup("MODUS", padded: true) {
+                    GlassSegmented(
+                        options: [("automatisch", "Automatisch"), ("dag", "Dag"), ("nacht", "Nacht")],
+                        selection: $appearanceMode
+                    )
+                    Text(appearanceMode == "automatisch"
+                         ? "De app volgt de dag/nacht-stand van je iPhone."
+                         : appearanceMode == "dag"
+                         ? "Altijd lichte weergave."
+                         : "Altijd donkere weergave.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                settingsGroup("THEMA", padded: true) {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible()), GridItem(.flexible())],
+                        spacing: 10
+                    ) {
+                        ForEach(AppThemes.all) { theme in
+                            themeCard(theme)
+                        }
+                    }
+                    Text("Kies een thema met eigen kleuren. Elk thema heeft een dag- en nachtversie en werkt met liquid glass aan of uit.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                settingsGroup("KLEURSTERKTE", padded: true) {
+                    GlassSegmented(
+                        options: [("zacht", "Zacht"), ("normaal", "Normaal"), ("fel", "Fel")],
+                        selection: $colorIntensityRaw
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    settingsGroup("OPTIES") {
+                        settingsToggleRow(
+                            icon: "drop.fill", color: .cyan,
+                            title: "Liquid glass", isOn: $liquidGlassOn
+                        )
+                        settingsDivider
+                        settingsToggleRow(
+                            icon: "sun.max.fill", color: .orange,
+                            title: "Zachte gloed in achtergrond", isOn: $coverGlowOn
+                        )
+                        settingsDivider
+                        settingsToggleRow(
+                            icon: "waveform", color: .blue,
+                            title: "Golfvorm tonen bij afspelen", isOn: $showWaveform
+                        )
+                        settingsDivider
+                        settingsToggleRow(
+                            icon: "iphone.radiowaves.left.and.right", color: .purple,
+                            title: "Trillingen bij knoppen", isOn: $hapticsOn
+                        )
+                        settingsDivider
+                        settingsToggleRow(
+                            icon: "figure.mind.and.body", color: .green,
+                            title: "Animaties verminderen", isOn: $reduceAnimations
+                        )
+                    }
+                    settingsFootnote(liquidGlassOn
+                        ? "Liquid glass aan: panelen en onderbalk zijn van gekleurd glas in je thema, met een duidelijke rand."
+                        : "Liquid glass uit: panelen en onderbalk zijn vaste, ondoorzichtige vlakken.")
+                }
+            }
+        }
+    }
+
+    private var muziekLoopSettingsPage: some View {
+        SettingsSubpage(title: "Muziek-loop") {
+            settingsScroll {
+                settingsGroup("MODE", padded: true) {
+                    Text("Een prachtige visualisatie die meebeweegt op de muziek, in Bewerken én in de Player. Kies de mode die jij het mooist vindt; hij wordt meteen toegepast.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(LoopMode.allCases) { mode in
+                        Button {
+                            loopModeRaw = mode.rawValue
+                            if hapticsOn {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                if mode == .uit {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(Color(.tertiarySystemBackground))
+                                        .frame(width: 76, height: 42)
+                                        .overlay {
+                                            Image(systemName: "eye.slash")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                } else {
+                                    LoopVisualizerView(mode: mode, isPlaying: false, preview: true)
+                                        .frame(width: 76, height: 42)
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(mode.name)
+                                        .font(.subheadline.weight(loopMode == mode ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                    if loopMode == mode {
+                                        Text("Gekozen")
+                                            .font(.caption2)
+                                            .foregroundStyle(accent)
+                                    }
+                                }
+                                Spacer()
+                                if loopMode == mode {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(accent)
+                                        .font(.title3)
+                                }
+                            }
+                            .padding(8)
+                            .background {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .fill(loopMode == mode
+                                          ? accent.opacity(0.12)
+                                          : Color.clear)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 14).strokeBorder(
+                                            loopMode == mode ? accent : Color.primary.opacity(0.10),
+                                            lineWidth: loopMode == mode ? 2 : 1
+                                        )
+                                    }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(SoftPressStyle())
+                        .accessibilityLabel("Muziek-loop \(mode.name)\(loopMode == mode ? ", gekozen" : "")")
+                        .accessibilityAddTraits(loopMode == mode ? .isSelected : [])
+                    }
+                    Text("De loop reageert op het echte geluidsniveau van je muziek en pauzeert rustig mee. Met “Animaties verminderen” aan blijft hij stilstaand.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var onderbalkSettingsPage: some View {
+        SettingsSubpage(title: "Volgorde onderbalk") {
+            settingsScroll {
+                settingsGroup("VOLGORDE", padded: true) {
+                    Text("Sleep de opties met het handvat rechts in de volgorde die jij mooi vindt, bijvoorbeeld Bewerken op de plaats van Bibliotheek. De onderbalk verandert meteen mee.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    List {
+                        ForEach(tabOrder, id: \.self) { tabID in
+                            let info = Self.tabInfo.first { $0.id == tabID }
+                            HStack(spacing: 12) {
+                                Image(systemName: info?.icon ?? "circle")
+                                    .foregroundStyle(accent)
+                                    .frame(width: 28)
+                                Text(info?.title ?? tabID)
+                                    .font(.subheadline)
+                                Spacer()
+                                if selectedTab == tabID {
+                                    Text("Nu open")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(accent.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(accent)
+                                }
+                            }
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4))
+                        }
+                        .onMove { source, destination in
+                            var order = tabOrder
+                            order.move(fromOffsets: source, toOffset: destination)
+                            tabOrderRaw = order.joined(separator: ",")
+                            if hapticsOn {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDisabled(true)
+                    .frame(height: CGFloat(tabOrder.count) * 52)
+                    .environment(\.editMode, .constant(.active))
+                    Button {
+                        tabOrderRaw = Self.defaultTabOrder
+                    } label: {
+                        Label("Standaardvolgorde herstellen", systemImage: "arrow.counterclockwise")
+                    }
+                    .disabled(tabOrderRaw == Self.defaultTabOrder)
+                    Text("Standaard: Bewerken · Bibliotheek · Player · Instellingen.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var bewarenSettingsPage: some View {
+        SettingsSubpage(title: "Bewaren") {
+            settingsScroll {
+                settingsGroup("FORMAAT", padded: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Standaardformaat")
+                            .font(.subheadline)
+                        GlassSegmented(
+                            options: [("mp3", "MP3"), ("wav", "WAV")],
+                            selection: $defaultFormat
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("MP3-kwaliteit")
+                            .font(.subheadline)
+                        Picker("MP3-kwaliteit", selection: $model.mp3Bitrate) {
+                            Text("128 kbps").tag(128)
+                            Text("192 kbps").tag(192)
+                            Text("320 kbps").tag(320)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+
+                settingsGroup("STANDAARDEN") {
+                    settingsToggleRow(
+                        icon: "speaker.wave.2.fill", color: .purple,
+                        title: "Normaliseren standaard aan", isOn: $model.normalize
+                    )
+                    settingsDivider
+                    settingsStepperRow(
+                        icon: "arrow.up.right", color: .green,
+                        title: "Fade-in standaard",
+                        valueText: "\(Self.decimal(model.fadeIn)) s",
+                        value: $model.fadeIn
+                    )
+                    settingsDivider
+                    settingsStepperRow(
+                        icon: "arrow.down.right", color: .orange,
+                        title: "Fade-out standaard",
+                        valueText: "\(Self.decimal(model.fadeOut)) s",
+                        value: $model.fadeOut
+                    )
+                }
+            }
+        }
+    }
+
+    private var afspelenSettingsPage: some View {
+        SettingsSubpage(title: "Afspelen") {
+            settingsScroll {
+                VStack(alignment: .leading, spacing: 8) {
+                    settingsGroup("TERUG/VOORUIT STAP", padded: true) {
+                        Picker("Terug/vooruit stap", selection: $model.skipSeconds) {
+                            Text("5 s").tag(5.0)
+                            Text("10 s").tag(10.0)
+                            Text("15 s").tag(15.0)
+                            Text("30 s").tag(30.0)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    settingsFootnote("Muziek blijft spelen met het scherm uit en is te bedienen via het Bedieningspaneel, het vergrendelscherm en AirPlay (knop bij Afspelen).")
+                }
+            }
+        }
+    }
+
+    private var opslagSettingsPage: some View {
+        SettingsSubpage(title: "Opslag") {
+            settingsScroll {
+                settingsGroup("OVERZICHT") {
+                    settingsValueRow(
+                        icon: "folder.fill", color: .blue,
+                        title: "Map Origineel",
+                        value: FileSizeFormat.text(bytes: storageOriginal)
+                    )
+                    settingsDivider
+                    settingsValueRow(
+                        icon: "play.circle.fill", color: .purple,
+                        title: "Player (\(model.playerItemCount) nummers)",
+                        value: FileSizeFormat.text(bytes: model.playerStorageBytes)
+                    )
+                    settingsDivider
+                    settingsValueRow(
+                        icon: "wand.and.stars", color: .green,
+                        title: "Map Bewerkt",
+                        value: FileSizeFormat.text(bytes: storageEdited)
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    settingsGroup("OPRUIMEN") {
+                        settingsActionRow(
+                            icon: "clock.arrow.circlepath", color: .orange,
+                            title: "Wis recente muziek"
+                        ) {
+                            model.clearRecent()
+                        }
+                        settingsDivider
+                        settingsActionRow(
+                            icon: "trash.fill", color: .red,
+                            title: "Tijdelijke bestanden opruimen"
+                        ) {
+                            model.clearTemporaryFiles()
+                            refreshStorage()
+                        }
+                    }
+                    settingsFootnote("Recent wissen verwijdert geen muziek; je mappen blijven staan.")
+                }
+            }
+            .onAppear { refreshStorage() }
+        }
+    }
+
+    private var infoSettingsPage: some View {
+        SettingsSubpage(title: "Info") {
+            settingsScroll {
+                settingsGroup("APP") {
+                    settingsValueRow(
+                        icon: "music.note", color: .pink,
+                        title: "Aman Muziek Editor",
+                        value: ""
+                    )
+                    settingsDivider
+                    settingsValueRow(
+                        icon: "info.circle.fill", color: .indigo,
+                        title: "Versie",
+                        value: appVersion
+                    )
+                    settingsDivider
+                    settingsValueRow(
+                        icon: "crown.fill", color: .yellow,
+                        title: "@Aman 👑",
+                        value: ""
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: Instellingen-bouwstenen (gegroepeerde lijst)
+
+    /// Scrollcontainer voor een subpagina: vaste breedte, geen
+    /// horizontale drift, themakleur-achtergrond.
+    private func settingsScroll<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                content()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+            .containerRelativeFrame(.horizontal)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: [.horizontal])
+        .background { appBackground }
+    }
+
+    /// Sectiekop in kleine hoofdletters boven een kaart met
+    /// grote afgeronde hoeken. `padded` = vrije inhoud met
+    /// binnenmarge (segmentkeuzes, themakaartjes, sleep-lijst);
+    /// anders rijen die zelf hun marge en scheidingslijnen hebben.
+    private func settingsGroup<Content: View>(
+        _ header: String,
+        padded: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(header)
+                .font(.caption.weight(.semibold))
+                .tracking(0.9)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+            VStack(alignment: .leading, spacing: padded ? 12 : 0) {
+                content()
+            }
+            .padding(padded ? 16 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { settingsCardBackground }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(
+                color: .black.opacity(colorScheme == .dark ? 0.50 : 0.10),
+                radius: 10, y: 5
+            )
+        }
+    }
+
+    /// Kaartvulling: wit/donker glas in het thema, of een vast
+    /// vlak als liquid glass uit staat. Geen blur-materiaal,
+    /// dus geen frames kosten tijdens scrollen of wisselen.
+    @ViewBuilder
+    private var settingsCardBackground: some View {
+        if liquidGlassOn {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(colorScheme == .dark
+                      ? Color.white.opacity(0.07)
+                      : Color.white.opacity(0.82))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    accent.opacity(0.45 * themeEnv.intensity),
+                                    accent.opacity(0.12 * themeEnv.intensity)
+                                ],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            lineWidth: 1.2
+                        )
+                }
+        } else {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color(.systemBackground))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(accent.opacity(0.30), lineWidth: 1)
+                }
+        }
+    }
+
+    /// Dunne scheidingslijn, ingesprongen vanaf het label
+    /// (marge 14 + tegel 32 + ruimte 12).
+    private var settingsDivider: some View {
+        Divider()
+            .padding(.leading, 58)
+    }
+
+    private func settingsFootnote(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Gekleurde vierkante icoon-tegel links in elke rij.
+    private func settingsIcon(_ systemImage: String, color: Color) -> some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(LinearGradient(
+                colors: [color, color.opacity(0.72)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ))
+            .frame(width: 32, height: 32)
+            .overlay {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .shadow(color: color.opacity(0.30), radius: 3, y: 1)
+    }
+
+    private func settingsRowLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.body)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .layoutPriority(1)
+    }
+
+    private func settingsNavRow(
+        page: SettingsPage, icon: String, color: Color,
+        title: String, value: String
+    ) -> some View {
+        NavigationLink(value: page) {
+            HStack(spacing: 12) {
+                settingsIcon(icon, color: color)
+                settingsRowLabel(title)
+                Spacer(minLength: 8)
+                if !value.isEmpty {
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary.opacity(0.7))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPressStyle())
+        .accessibilityLabel(value.isEmpty ? title : "\(title), \(value)")
+    }
+
+    private func settingsToggleRow(
+        icon: String, color: Color, title: String, isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            settingsIcon(icon, color: color)
+            settingsRowLabel(title)
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(accent)
+                .accessibilityLabel(title)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func settingsValueRow(
+        icon: String, color: Color, title: String, value: String
+    ) -> some View {
+        HStack(spacing: 12) {
+            settingsIcon(icon, color: color)
+            settingsRowLabel(title)
+            Spacer(minLength: 8)
+            if !value.isEmpty {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func settingsActionRow(
+        icon: String, color: Color, title: String,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                settingsIcon(icon, color: color)
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(destructive ? Color.red : Color.primary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPressStyle())
+    }
+
+    private func settingsStepperRow(
+        icon: String, color: Color, title: String,
+        valueText: String, value: Binding<Double>
+    ) -> some View {
+        HStack(spacing: 12) {
+            settingsIcon(icon, color: color)
+            settingsRowLabel(title)
+            Spacer(minLength: 8)
+            Text(valueText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+            Stepper("", value: value, in: 0...10, step: 0.5)
+                .labelsHidden()
+                .accessibilityLabel(title)
+                .accessibilityValue(valueText)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Kaarten (Bewerken)
@@ -1958,6 +2404,65 @@ struct AirPlayButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
+
+// MARK: - Instellingen-subpagina met ronde glazen terugknop
+
+/// Omhulsel voor elke Instellingen-subpagina: eigen titel en
+/// een ronde glazen terugknop linksboven (zoals in Amaŋs
+/// voorbeelden) in plaats van de standaard-chevron. De push
+/// zelf is de gewone NavigationStack-animatie, dus soepel en
+/// met swipe-terug; de knop is alleen translucide vulling +
+/// rand, geen blur, dus hij kost geen frames.
+struct SettingsSubpage<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    @AppStorage("liquidGlassAan") private var liquidGlassOn = true
+
+    var body: some View {
+        content()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(true)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 38)
+                            .background {
+                                Circle()
+                                    .fill(liquidGlassOn
+                                          ? (colorScheme == .dark
+                                             ? Color.white.opacity(0.14)
+                                             : Color.white.opacity(0.75))
+                                          : Color(.secondarySystemBackground))
+                                    .overlay {
+                                        Circle().strokeBorder(
+                                            themeEnv.accent(dark: colorScheme == .dark)
+                                                .opacity(0.35),
+                                            lineWidth: 1
+                                        )
+                                    }
+                            }
+                            .shadow(
+                                color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14),
+                                radius: 6, y: 2
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(SoftPressStyle())
+                    .accessibilityLabel("Terug")
+                }
+            }
+    }
+}
 
 // MARK: - Glijdende glazen selectiepil
 
