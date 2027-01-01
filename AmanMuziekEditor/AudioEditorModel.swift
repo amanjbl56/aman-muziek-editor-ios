@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 import UIKit
 
 /// Alle instellingen die zowel bij het afspelen als bij het exporteren
@@ -7,7 +8,8 @@ import UIKit
 struct ExportSettings: Sendable {
     var tempo: Double          // 0,5 ... 2,0
     var pitchSemitones: Double // -12 ... +12
-    var eqGains: [Double]      // 5 banden, -12 ... +12 dB
+    var eqGains: [Double]      // 8 banden, -12 ... +12 dB
+    var eqEnabled: Bool        // false = equalizer doet niets (bypass)
     var volume: Double         // 0 ... 1,5
     var normalize: Bool
     var mp3Bitrate: Int        // 128 / 192 / 320
@@ -34,10 +36,33 @@ enum ExportFormat: Sendable {
     }
 }
 
-/// Frequenties van de 5 equalizerbanden (gedeeld door afspelen en export).
+/// Frequenties van de 8 equalizerbanden (gedeeld door afspelen en export).
 enum EQBands {
-    static let frequencies: [Float] = [60, 230, 910, 3600, 14000]
-    static let labels: [String] = ["60 Hz", "230 Hz", "910 Hz", "3,6 kHz", "14 kHz"]
+    static let frequencies: [Float] = [60, 150, 400, 1000, 2000, 4000, 8000, 16000]
+    static let labels: [String] = ["60", "150", "400", "1K", "2K", "4K", "8K", "16K"]
+    static let count = 8
+    static var zeros: [Double] { [Double](repeating: 0, count: count) }
+
+    /// Zet bewaarde instellingen om naar 8 banden. De 5 banden uit
+    /// v1/v2 (60, 230, 910, 3600, 14000 Hz) worden logaritmisch
+    /// geïnterpoleerd naar de nieuwe frequenties, zodat oude versies
+    /// ongeveer hetzelfde blijven klinken en badges kloppen.
+    static func migrated(_ gains: [Double]) -> [Double] {
+        if gains.count == count { return gains }
+        guard gains.count == 5 else { return zeros }
+        let oldFrequencies: [Double] = [60, 230, 910, 3600, 14000]
+        return frequencies.map { frequency in
+            let f = Double(frequency)
+            if f <= oldFrequencies[0] { return gains[0] }
+            if f >= oldFrequencies[4] { return gains[4] }
+            for i in 0..<4 where f >= oldFrequencies[i] && f <= oldFrequencies[i + 1] {
+                let fraction = (log(f) - log(oldFrequencies[i]))
+                    / (log(oldFrequencies[i + 1]) - log(oldFrequencies[i]))
+                return gains[i] + fraction * (gains[i + 1] - gains[i])
+            }
+            return 0
+        }
+    }
 }
 
 @MainActor
@@ -57,7 +82,10 @@ final class AudioEditorModel: ObservableObject {
     // Bewerking
     @Published var tempo: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
     @Published var pitchSemitones: Double = 0 { didSet { applySettings(); saveLastSettings() } }
-    @Published var eqGains: [Double] = [0, 0, 0, 0, 0] { didSet { applySettings(); saveLastSettings() } }
+    @Published var eqGains: [Double] = EQBands.zeros { didSet { applySettings(); saveLastSettings() } }
+    /// Equalizer aan/uit (bypass). Uit = EQ doet niets, ook niet in
+    /// de export; de bandinstellingen blijven staan.
+    @Published var eqEnabled: Bool = true { didSet { applySettings(); saveLastSettings() } }
     @Published var volume: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
     @Published var normalize: Bool = true { didSet { saveLastSettings() } }
     @Published var mp3Bitrate: Int = 320 { didSet { saveLastSettings() } }
@@ -72,10 +100,10 @@ final class AudioEditorModel: ObservableObject {
     private(set) var currentSourceItemID: UUID?
 
     // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
-    @Published var metaTitle: String = ""
-    @Published var metaArtist: String = ""
-    @Published var metaAlbum: String = ""
-    @Published var coverJPEGData: Data?
+    @Published var metaTitle: String = "" { didSet { updateNowPlaying() } }
+    @Published var metaArtist: String = "" { didSet { updateNowPlaying() } }
+    @Published var metaAlbum: String = "" { didSet { updateNowPlaying() } }
+    @Published var coverJPEGData: Data? { didSet { updateNowPlaying() } }
 
     // Export / meldingen
     @Published private(set) var isImporting: Bool = false
@@ -88,11 +116,22 @@ final class AudioEditorModel: ObservableObject {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let timePitch = AVAudioUnitTimePitch()
-    private let eq = AVAudioUnitEQ(numberOfBands: 5)
+    private let eq = AVAudioUnitEQ(numberOfBands: EQBands.count)
+    private var wasPlayingBeforeInterruption = false
+    // Soepele parameter-overgangen: de audioketen volgt de doelwaarden
+    // met een korte ramp, zodat schuiven geen klikken of sprongen geeft.
+    private var appliedTempo: Double = 1.0
+    private var appliedPitch: Double = 0
+    private var appliedEQGains: [Double] = EQBands.zeros
+    private var appliedVolume: Double = 1.0
+    private var smoothingTimer: Timer?
+    private var saveSettingsWorkItem: DispatchWorkItem?
+    private var lastNowPlayingRateUpdate: Date = .distantPast
 
     private var audioFile: AVAudioFile?
     private var startOffsetTime: Double = 0
     private var scheduleGeneration: Int = 0
+    private var importGeneration: Int = 0
     private var timer: Timer?
 
     init() {
@@ -109,16 +148,32 @@ final class AudioEditorModel: ObservableObject {
         libraryItems = LibraryStore.loadItems()
         loadLastSettings()
         applySettings()
+        configureAudioSession()
+        setupRemoteCommands()
+        observeInterruptions()
         restoreLastImport()
+        updateNowPlaying()
     }
 
     // MARK: - Laatste instellingen onthouden
 
     private func saveLastSettings() {
+        // Debounce: tijdens slepen niet bij elke pixel naar schijf
+        // schrijven, maar pas als de waarde even stilstaat.
+        saveSettingsWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.writeLastSettings()
+        }
+        saveSettingsWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: workItem)
+    }
+
+    private func writeLastSettings() {
         let defaults = UserDefaults.standard
         defaults.set(tempo, forKey: "laatsteTempo")
         defaults.set(pitchSemitones, forKey: "laatstePitch")
         defaults.set(eqGains, forKey: "laatsteEQ")
+        defaults.set(eqEnabled, forKey: "eqAan")
         defaults.set(volume, forKey: "laatsteVolume")
         defaults.set(normalize, forKey: "laatsteNormaliseren")
         defaults.set(mp3Bitrate, forKey: "laatsteBitrate")
@@ -131,8 +186,11 @@ final class AudioEditorModel: ObservableObject {
         if defaults.object(forKey: "laatsteTempo") != nil {
             tempo = defaults.double(forKey: "laatsteTempo")
             pitchSemitones = defaults.double(forKey: "laatstePitch")
-            if let eq = defaults.array(forKey: "laatsteEQ") as? [Double], eq.count == 5 {
-                eqGains = eq
+            if let eq = defaults.array(forKey: "laatsteEQ") as? [Double] {
+                eqGains = EQBands.migrated(eq)
+            }
+            if defaults.object(forKey: "eqAan") != nil {
+                eqEnabled = defaults.bool(forKey: "eqAan")
             }
             volume = defaults.double(forKey: "laatsteVolume")
             normalize = defaults.bool(forKey: "laatsteNormaliseren")
@@ -149,7 +207,8 @@ final class AudioEditorModel: ObservableObject {
         ExportSettings(
             tempo: tempo,
             pitchSemitones: pitchSemitones,
-            eqGains: eqGains,
+            eqGains: EQBands.migrated(eqGains),
+            eqEnabled: eqEnabled,
             volume: volume,
             normalize: normalize,
             mp3Bitrate: mp3Bitrate,
@@ -160,12 +219,14 @@ final class AudioEditorModel: ObservableObject {
 
     // MARK: - Importeren
 
-    /// Bestand uit Bestanden: decodeer naar een genormaliseerde WAV in
-    /// de app (werkt voor vrijwel alle audioformaten én voor video's,
-    /// waar alleen het geluid uit wordt gehaald).
-    func importFile(from pickedURL: URL) {
-        startImport(sourceURL: pickedURL, displayName: pickedURL.lastPathComponent,
-                    securityScoped: true, deleteSourceAfter: false)
+    /// Bestand uit Bestanden: de UIKit-picker (asCopy) heeft het al
+    /// naar onze sandbox gekopieerd, dus geen security-scoped toegang
+    /// nodig. Decodeer naar een genormaliseerde WAV in de app (werkt
+    /// voor vrijwel alle audioformaten én voor video's, waar alleen
+    /// het geluid uit wordt gehaald) en ruim de kopie daarna op.
+    func importFile(from copiedURL: URL, displayName: String) {
+        startImport(sourceURL: copiedURL, displayName: displayName,
+                    securityScoped: false, deleteSourceAfter: true)
     }
 
     /// Video uit Foto's, al gekopieerd naar de sandbox door de kiezer.
@@ -179,6 +240,23 @@ final class AudioEditorModel: ObservableObject {
         guard !isImporting, !isExporting else { return }
         isImporting = true
         statusMessage = "Muziek laden…"
+        importGeneration += 1
+        let generation = importGeneration
+
+        // Waakhond: de import mag nooit stil blijven hangen. Duurt
+        // het laden/converteren langer dan 2 minuten (bijv. een heel
+        // groot bestand), dan stopt de app met een zichtbare melding
+        // in plaats van eindeloos "laden" te tonen. Een laat resultaat
+        // wordt daarna genegeerd via de generatie.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            guard let self, self.isImporting, self.importGeneration == generation else { return }
+            self.importGeneration += 1
+            self.isImporting = false
+            self.statusMessage = nil
+            let ext = (displayName as NSString).pathExtension
+            self.errorMessage = "Het laden van deze muziek duurt te lang en is gestopt. Probeer het opnieuw, of kies een kleiner bestand.\n\nBestand: \(displayName)\(ext.isEmpty ? " (geen extensie)" : " (.\(ext))")"
+        }
 
         Task {
             do {
@@ -188,12 +266,29 @@ final class AudioEditorModel: ObservableObject {
                         if scoped { sourceURL.stopAccessingSecurityScopedResource() }
                         if deleteSourceAfter { try? FileManager.default.removeItem(at: sourceURL) }
                     }
+                    // Diagnose vóór de conversie: bestaat het bestand
+                    // echt en is het niet leeg? Zo krijgt Amaŋ altijd
+                    // een zichtbare reden in plaats van stil falen.
+                    let ext = (displayName as NSString).pathExtension
+                    guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+                        throw NSError(domain: "AmanMuziekEditor", code: 10, userInfo: [
+                            NSLocalizedDescriptionKey: "Het gekozen bestand kon niet worden gelezen. Het staat misschien nog in iCloud of in een map van een andere app. Download het eerst in Bestanden en probeer het opnieuw.\n\nBestand: \(displayName)\(ext.isEmpty ? " (geen extensie)" : " (.\(ext))")"
+                        ])
+                    }
+                    if AudioEditorModel.fileSize(of: sourceURL) == 0 {
+                        throw NSError(domain: "AmanMuziekEditor", code: 11, userInfo: [
+                            NSLocalizedDescriptionKey: "Het gekozen bestand is leeg (0 bytes) en bevat geen muziek.\n\nBestand: \(displayName)\(ext.isEmpty ? " (geen extensie)" : " (.\(ext))")"
+                        ])
+                    }
                     let metadata = await AudioImporter.readMetadata(sourceURL: sourceURL)
                     let url = try await AudioImporter.normalize(
                         sourceURL: sourceURL, displayName: displayName
                     )
                     return (url, metadata)
                 }.value
+
+                // Time-out geweest? Dan is er al een melding getoond.
+                guard importGeneration == generation else { return }
 
                 // Bewaar als origineel in de bibliotheek (map Origineel).
                 let item = try storeOriginal(normalizedURL: normalizedURL,
@@ -212,10 +307,21 @@ final class AudioEditorModel: ObservableObject {
                 UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
                 statusMessage = "“\(fileName)” is geladen en staat in de map Origineel. Pas tempo, pitch en equalizer aan en bewaar daarna je versie."
             } catch {
-                errorMessage = error.localizedDescription
+                guard importGeneration == generation else { return }
+                // Altijd een zichtbare Nederlandse fout met diagnose
+                // (bestandsnaam + extensie), zodat een screenshot
+                // genoeg is om de oorzaak te zien.
+                let ext = (displayName as NSString).pathExtension
+                let diagnose = "Bestand: \(displayName)\(ext.isEmpty ? " (geen extensie)" : " (.\(ext))")"
+                let message = error.localizedDescription
+                errorMessage = message.contains("Bestand:")
+                    ? message
+                    : "Deze muziek kon niet worden geladen.\n\n\(message)\n\n\(diagnose)"
                 statusMessage = nil
             }
-            isImporting = false
+            if importGeneration == generation {
+                isImporting = false
+            }
         }
     }
 
@@ -299,6 +405,7 @@ final class AudioEditorModel: ObservableObject {
         exportedURL = nil
         applySettings()
         scheduleSegment(from: 0)
+        updateNowPlaying()
     }
 
     // MARK: - Afspelen
@@ -328,6 +435,7 @@ final class AudioEditorModel: ObservableObject {
             player.play()
             isPlaying = true
             startTimer()
+            updateNowPlaying()
         } catch {
             errorMessage = "Afspelen lukt niet.\n\n(\(error.localizedDescription))"
         }
@@ -338,6 +446,7 @@ final class AudioEditorModel: ObservableObject {
         player.pause()
         isPlaying = false
         stopTimer()
+        updateNowPlaying()
     }
 
     func seek(to time: Double) {
@@ -346,6 +455,7 @@ final class AudioEditorModel: ObservableObject {
         let wasPlaying = isPlaying
         scheduleSegment(from: clamped)
         currentTime = clamped
+        updateNowPlaying()
         if wasPlaying {
             do {
                 if !engine.isRunning {
@@ -391,13 +501,14 @@ final class AudioEditorModel: ObservableObject {
                 self.isPlaying = false
                 self.currentTime = self.duration
                 self.stopTimer()
+                self.updateNowPlaying()
             }
         }
     }
 
     private func startTimer() {
         stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.updateCurrentTime()
             }
@@ -422,32 +533,259 @@ final class AudioEditorModel: ObservableObject {
 
     // MARK: - Instellingen
 
+    /// Doelwaarden voor de audioketen (A/B: origineel = neutraal,
+    /// EQ uit = alle banden vlak).
+    private var targetTempo: Double { hearOriginal ? 1.0 : tempo }
+    private var targetPitch: Double { hearOriginal ? 0 : pitchSemitones }
+    private var targetEQGains: [Double] {
+        if hearOriginal || !eqEnabled { return EQBands.zeros }
+        return EQBands.migrated(eqGains)
+    }
+    private var targetVolume: Double { hearOriginal ? 1.0 : volume }
+
     private func applySettings() {
-        if hearOriginal {
-            timePitch.rate = 1
-            timePitch.pitch = 0
-            for band in eq.bands { band.gain = 0 }
-            eq.globalGain = 0
+        updateNowPlayingRate()
+        if !isPlaying {
+            // Niet aan het spelen: meteen op de doelwaarde zetten.
+            smoothingTimer?.invalidate()
+            smoothingTimer = nil
+            appliedTempo = targetTempo
+            appliedPitch = targetPitch
+            appliedEQGains = targetEQGains
+            appliedVolume = targetVolume
+            pushAppliedSettings()
             return
         }
-        timePitch.rate = Float(tempo)
-        timePitch.pitch = Float(pitchSemitones * 100)
-        for (index, band) in eq.bands.enumerated() where index < eqGains.count {
-            band.gain = Float(eqGains[index])
+        startSmoothing()
+    }
+
+    /// Laat tempo/pitch/EQ/volume in ~100 ms vloeiend naar de nieuwe
+    /// stand bewegen in plaats van te springen: geen klikken, kraken
+    /// of positieverlies tijdens het slepen of A/B-schakelen.
+    private func startSmoothing() {
+        guard smoothingTimer == nil else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.smoothingStep()
+            }
         }
-        eq.globalGain = volume > 0.001 ? Float(20 * log10(volume)) : -96
+        RunLoop.main.add(timer, forMode: .common)
+        smoothingTimer = timer
+    }
+
+    private func smoothingStep() {
+        let alpha = 0.35
+        appliedTempo += (targetTempo - appliedTempo) * alpha
+        appliedPitch += (targetPitch - appliedPitch) * alpha
+        appliedVolume += (targetVolume - appliedVolume) * alpha
+        let targets = targetEQGains
+        for index in appliedEQGains.indices where index < targets.count {
+            appliedEQGains[index] += (targets[index] - appliedEQGains[index]) * alpha
+        }
+        let settled = abs(targetTempo - appliedTempo) < 0.0005
+            && abs(targetPitch - appliedPitch) < 0.005
+            && abs(targetVolume - appliedVolume) < 0.0005
+            && zip(targets, appliedEQGains).allSatisfy { abs($0 - $1) < 0.01 }
+        if settled {
+            appliedTempo = targetTempo
+            appliedPitch = targetPitch
+            appliedVolume = targetVolume
+            appliedEQGains = targets
+            smoothingTimer?.invalidate()
+            smoothingTimer = nil
+        }
+        pushAppliedSettings()
+    }
+
+    private func pushAppliedSettings() {
+        timePitch.rate = Float(appliedTempo)
+        timePitch.pitch = Float(appliedPitch * 100)
+        for (index, band) in eq.bands.enumerated() {
+            band.gain = index < appliedEQGains.count ? Float(appliedEQGains[index]) : 0
+        }
+        // Volume via globalGain; EQ-bypass raakt het volume niet.
+        eq.globalGain = appliedVolume > 0.001 ? Float(20 * log10(appliedVolume)) : -96
     }
 
     func applyPreset(_ gains: [Double]) {
-        eqGains = gains
+        eqGains = EQBands.migrated(gains)
+        eqEnabled = true
+    }
+
+    // MARK: - Reset per sectie
+
+    func resetTempoPitch() {
+        tempo = 1.0
+        pitchSemitones = 0
+        statusMessage = "Tempo en pitch staan weer op normaal (100% en 0)."
+    }
+
+    func resetEqualizer() {
+        eqGains = EQBands.zeros
+        eqEnabled = true
+        statusMessage = "De equalizer staat weer vlak (alle banden op 0 dB)."
+    }
+
+    func resetVolumeEffects() {
+        volume = 1.0
+        fadeIn = 0
+        fadeOut = 0
+        normalize = true
+        hearOriginal = false
+        statusMessage = "Volume en effecten staan weer op normaal."
     }
 
     func resetAll() {
         tempo = 1.0
         pitchSemitones = 0
-        eqGains = [0, 0, 0, 0, 0]
+        eqGains = EQBands.zeros
+        eqEnabled = true
         volume = 1.0
+        fadeIn = 0
+        fadeOut = 0
+        normalize = true
+        hearOriginal = false
         statusMessage = "Alle instellingen staan weer op normaal."
+    }
+
+    // MARK: - Now Playing, achtergrond en AirPlay-bediening
+
+    /// Zet de audiosessie klaar voor achtergrondweergave, zodat de
+    /// muziek blijft spelen met het scherm uit en de app in het
+    /// Bedieningspaneel / op het vergrendelscherm verschijnt.
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+    }
+
+    private func observeInterruptions() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType)
+            else { return }
+            Task { @MainActor in
+                switch type {
+                case .began:
+                    // Bijv. een telefoongesprek: netjes pauzeren.
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    if self.isPlaying { self.pause() }
+                case .ended:
+                    let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+                    if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
+                        self.play()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+    }
+
+    /// Bediening vanuit Bedieningspaneel, vergrendelscherm en AirPlay.
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.play() }
+            return .success
+        }
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlayPause() }
+            return .success
+        }
+        center.stopCommand.isEnabled = true
+        center.stopCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.pause()
+                self?.seek(to: 0)
+            }
+            return .success
+        }
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.seek(to: min(self.duration, self.currentTime + 10))
+            }
+            return .success
+        }
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.seek(to: max(0, self.currentTime - 10))
+            }
+            return .success
+        }
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let position = event.positionTime
+            Task { @MainActor in self?.seek(to: position) }
+            return .success
+        }
+    }
+
+    /// Werk het "nu speelt"-scherm bij (Bedieningspaneel en
+    /// vergrendelscherm): titel, artiest, album, hoes, duur,
+    /// verstreken tijd en snelheid (tempo meegerekend).
+    func updateNowPlaying() {
+        guard hasFile else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [:]
+        let title = metaTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        info[MPMediaItemPropertyTitle] = title.isEmpty
+            ? (fileName as NSString).deletingPathExtension
+            : title
+        if !metaArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            info[MPMediaItemPropertyArtist] = metaArtist
+        }
+        if !metaAlbum.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = metaAlbum
+        }
+        if let coverJPEGData, let image = UIImage(data: coverJPEGData) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+        info[MPMediaItemPropertyPlaybackDuration] = duration
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? (hearOriginal ? 1.0 : tempo) : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = hearOriginal ? 1.0 : tempo
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Alleen de snelheid bijwerken (bij tempo-wijziging tijdens het
+    /// spelen), zodat het vergrendelscherm goed blijft meetellen.
+    private func updateNowPlayingRate() {
+        // Niet bij elke pixel verversen tijdens het slepen.
+        guard Date().timeIntervalSince(lastNowPlayingRateUpdate) > 0.5 else { return }
+        lastNowPlayingRateUpdate = Date()
+        guard hasFile, isPlaying,
+              var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = hearOriginal ? 1.0 : tempo
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = hearOriginal ? 1.0 : tempo
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
 
@@ -506,7 +844,7 @@ final class AudioEditorModel: ObservableObject {
             fileName: fileName, coverFileName: coverFileName,
             duration: 0, createdAt: Date(), lastOpenedAt: Date(),
             sourceItemID: nil, tempo: 1, pitchSemitones: 0,
-            eqGains: [0, 0, 0, 0, 0], volume: 1, formatLabel: ""
+            eqGains: EQBands.zeros, eqEnabled: true, volume: 1, formatLabel: ""
         )
         libraryItems.append(item)
         persistLibrary()
@@ -520,7 +858,7 @@ final class AudioEditorModel: ObservableObject {
             try load(url: url, displayName: item.title)
             currentItemID = item.id
             currentSourceItemID = item.kind == .original ? item.id : item.sourceItemID
-            tempo = 1; pitchSemitones = 0; eqGains = [0, 0, 0, 0, 0]; volume = 1
+            tempo = 1; pitchSemitones = 0; eqGains = EQBands.zeros; eqEnabled = true; volume = 1
             hearOriginal = false
             metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
             coverJPEGData = LibraryStore.coverURL(for: item).flatMap { try? Data(contentsOf: $0) }
@@ -554,10 +892,11 @@ final class AudioEditorModel: ObservableObject {
             if item.kind == .edited {
                 tempo = item.tempo
                 pitchSemitones = item.pitchSemitones
-                eqGains = item.eqGains.count == 5 ? item.eqGains : [0, 0, 0, 0, 0]
+                eqGains = EQBands.migrated(item.eqGains)
+                eqEnabled = item.eqEnabled
                 volume = item.volume
             } else {
-                tempo = 1; pitchSemitones = 0; eqGains = [0, 0, 0, 0, 0]; volume = 1
+                tempo = 1; pitchSemitones = 0; eqGains = EQBands.zeros; eqEnabled = true; volume = 1
             }
             hearOriginal = false
             metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
@@ -631,6 +970,7 @@ final class AudioEditorModel: ObservableObject {
         currentItemID = nil
         currentSourceItemID = nil
         UserDefaults.standard.removeObject(forKey: "huidigItem")
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     static func fileSize(of url: URL) -> Int64 {
@@ -749,7 +1089,7 @@ final class AudioEditorModel: ObservableObject {
                 createdAt: Date(), lastOpenedAt: Date(),
                 sourceItemID: currentSourceItemID,
                 tempo: settings.tempo, pitchSemitones: settings.pitchSemitones,
-                eqGains: settings.eqGains, volume: settings.volume,
+                eqGains: settings.eqGains, eqEnabled: settings.eqEnabled, volume: settings.volume,
                 formatLabel: format.label
             )
             libraryItems.append(item)

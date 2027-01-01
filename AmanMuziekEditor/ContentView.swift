@@ -1,6 +1,6 @@
+import AVKit
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// Netjes gesorteerde indeling met drie tabbladen:
 /// - Bewerken: rustig beginscherm met keuzeknoppen, speler en
@@ -16,28 +16,10 @@ struct ContentView: View {
     @State private var showSaveSheet = false
     @State private var scrubbing = false
     @State private var scrubTime: Double = 0
-
-    /// Vrijwel alles selecteerbaar maken in Bestanden, zodat muziek
-    /// nooit meer uitgrijsd is. De app controleert daarna zelf of het
-    /// bestand bruikbaar geluid bevat en meldt dat eerlijk als dat
-    /// niet zo is.
-    private var importTypes: [UTType] {
-        var types: [UTType] = [.item, .data, .audio, .movie, .audiovisualContent]
-        let extensions = [
-            "mp3", "wav", "wave", "m4a", "m4b", "aac", "flac", "aiff", "aif",
-            "caf", "amr", "awb", "alac", "mp2", "mp1", "aifc", "au", "snd",
-            "w64", "rf64", "oga", "ogg", "opus", "wma", "mka", "ape", "wv",
-            "tta", "dsf", "dff", "mid", "midi",
-            "mp4", "mov", "m4v", "3gp", "3gpp", "3g2", "avi", "mkv", "webm",
-            "ts", "mts", "m2ts", "mpg", "mpeg", "wmv", "flv"
-        ]
-        for ext in extensions {
-            if let type = UTType(filenameExtension: ext) {
-                types.append(type)
-            }
-        }
-        return types
-    }
+    // Ingeklapte staat van de secties wordt onthouden.
+    @AppStorage("sectieTempoOpen") private var tempoOpen = true
+    @AppStorage("sectieEQOpen") private var eqOpen = true
+    @AppStorage("sectieVolumeOpen") private var volumeOpen = true
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -51,19 +33,20 @@ struct ContentView: View {
                 .tabItem { Label("Recent", systemImage: "clock.arrow.circlepath") }
                 .tag(2)
         }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: importTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    model.importFile(from: url)
+        .sheet(isPresented: $showImporter) {
+            // UIKit-picker met asCopy: iOS kopieert het bestand zelf
+            // naar de app (ook iCloud/Downloads/andere apps), zodat
+            // tikken altijd iets oplevert: laden of een foutmelding.
+            DocumentMusicPicker { copiedURL, displayName, errorMessage in
+                showImporter = false
+                if let copiedURL, let displayName {
+                    model.importFile(from: copiedURL, displayName: displayName)
+                } else if let errorMessage {
+                    model.errorMessage = errorMessage
                 }
-            case .failure(let error):
-                model.errorMessage = "Bestand kiezen is mislukt.\n\n(\(error.localizedDescription))"
+                // Annuleren: bewust geen melding.
             }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showPhotoPicker) {
             PhotoVideoPicker { copiedURL, displayName, errorMessage in
@@ -110,6 +93,15 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if model.isImporting {
+                        card {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Muziek laden…")
+                                    .font(.subheadline)
+                            }
+                        }
+                    }
                     chooseCard
                     if model.hasFile {
                         playerCard
@@ -124,7 +116,7 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Text("Aman Muziek Editor · versie 2.0")
+                    Text("Aman Muziek Editor · versie 3.0")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
@@ -218,7 +210,13 @@ struct ContentView: View {
 
     private var playerCard: some View {
         card {
-            sectionTitle("Afspelen", systemImage: "play.circle")
+            HStack {
+                sectionTitle("Afspelen", systemImage: "play.circle")
+                Spacer()
+                AirPlayButton()
+                    .frame(width: 36, height: 36)
+                    .accessibilityLabel("AirPlay: kies waar de muziek speelt")
+            }
             HStack {
                 Text(timeString(scrubbing ? scrubTime : model.currentTime))
                     .font(.caption.monospacedDigit())
@@ -235,7 +233,9 @@ struct ContentView: View {
                 ),
                 in: 0...max(model.duration, 0.01)
             ) { editing in
-                scrubbing = editing
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    scrubbing = editing
+                }
                 if editing {
                     scrubTime = model.currentTime
                 } else {
@@ -268,93 +268,152 @@ struct ContentView: View {
 
     private var tempoPitchCard: some View {
         card {
-            sectionTitle("Tempo & Pitch", systemImage: "gauge.with.dots.needle.50percent")
-            sliderRow(
-                label: "Tempo",
-                valueText: "\(Int((model.tempo * 100).rounded()))%",
-                value: $model.tempo,
-                range: 0.5...2.0,
-                step: 0.01
+            SectionHeader(
+                title: "Tempo & Pitch",
+                systemImage: "gauge.with.dots.needle.50percent",
+                expanded: $tempoOpen,
+                reset: { model.resetTempoPitch() }
             )
-            Text("Sneller of langzamer, zonder dat de stem hoger of lager klinkt.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            sliderRow(
-                label: "Pitch",
-                valueText: "\(signed(model.pitchSemitones)) halve tonen",
-                value: $model.pitchSemitones,
-                range: -12...12,
-                step: 0.5
-            )
-            Text("Hoger of lager, zonder dat het tempo verandert.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if tempoOpen {
+                FineSlider(
+                    label: "Tempo",
+                    valueText: "\(Int((model.tempo * 100).rounded()))%",
+                    value: $model.tempo,
+                    range: 0.5...2.0,
+                    step: 0.01,
+                    inputTitle: "Tempo instellen",
+                    inputHint: "Typ een tempo tussen 50 en 200 procent, bijvoorbeeld 96 of 150.",
+                    toDisplay: { $0 * 100 },
+                    fromDisplay: { $0 / 100 },
+                    displayText: { "\(Int($0.rounded()))" },
+                    neutralValue: 1.0
+                )
+                Text("Sneller of langzamer, zonder dat de stem hoger of lager klinkt. Tik op het percentage om het exact te typen; houd − of + ingedrukt om sneller te stappen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                FineSlider(
+                    label: "Pitch",
+                    valueText: "\(signed(model.pitchSemitones)) halve tonen",
+                    value: $model.pitchSemitones,
+                    range: -12...12,
+                    step: 0.5,
+                    inputTitle: "Pitch instellen",
+                    inputHint: "Typ halve tonen tussen -12 en +12, bijvoorbeeld 4 of -2,5.",
+                    toDisplay: { $0 },
+                    fromDisplay: { $0 },
+                    displayText: { decimal($0) },
+                    neutralValue: 0
+                )
+                Text("Hoger of lager, zonder dat het tempo verandert.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
     private var equalizerCard: some View {
         card {
-            sectionTitle("Equalizer", systemImage: "slider.horizontal.3")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(EQPresets.all, id: \.name) { preset in
-                        presetButton(preset.name, gains: preset.gains)
+            SectionHeader(
+                title: "Equalizer",
+                systemImage: "slider.horizontal.3",
+                expanded: $eqOpen,
+                toggle: $model.eqEnabled,
+                reset: { model.resetEqualizer() }
+            )
+            if eqOpen {
+                Text(model.eqEnabled
+                     ? "Equalizer staat aan. Schuif per band, of tik + en − voor stappen van 0,5 dB."
+                     : "Equalizer staat uit: hij doet nu niets, ook niet bij het bewaren. Je instellingen blijven staan.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(EQPresets.all, id: \.name) { preset in
+                            presetButton(preset.name, gains: preset.gains)
+                        }
                     }
                 }
-            }
-            ForEach(0..<5, id: \.self) { index in
-                sliderRow(
-                    label: EQBands.labels[index],
-                    valueText: "\(signed(model.eqGains[index])) dB",
-                    value: Binding(
-                        get: { model.eqGains[index] },
-                        set: { model.eqGains[index] = $0 }
-                    ),
-                    range: -12...12,
-                    step: 0.5
-                )
+                .disabled(!model.eqEnabled)
+                .opacity(model.eqEnabled ? 1 : 0.45)
+                HStack(alignment: .top, spacing: 2) {
+                    ForEach(0..<EQBands.count, id: \.self) { index in
+                        EQBandColumn(
+                            label: EQBands.labels[index],
+                            value: Binding(
+                                get: { index < model.eqGains.count ? model.eqGains[index] : 0 },
+                                set: { model.eqGains[index] = $0 }
+                            )
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .disabled(!model.eqEnabled)
+                .opacity(model.eqEnabled ? 1 : 0.45)
             }
         }
     }
 
     private var volumeEffectsCard: some View {
         card {
-            sectionTitle("Volume & Effecten", systemImage: "speaker.wave.2")
-            sliderRow(
-                label: "Volume",
-                valueText: "\(Int((model.volume * 100).rounded()))%",
-                value: $model.volume,
-                range: 0...1.5,
-                step: 0.01
+            SectionHeader(
+                title: "Volume & Effecten",
+                systemImage: "speaker.wave.2",
+                expanded: $volumeOpen,
+                reset: { model.resetVolumeEffects() }
             )
-            sliderRow(
-                label: "Fade-in",
-                valueText: "\(decimal(model.fadeIn)) s",
-                value: $model.fadeIn,
-                range: 0...10,
-                step: 0.5
-            )
-            sliderRow(
-                label: "Fade-out",
-                valueText: "\(decimal(model.fadeOut)) s",
-                value: $model.fadeOut,
-                range: 0...10,
-                step: 0.5
-            )
-            Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
-                .font(.subheadline)
-            Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
-                .font(.subheadline)
-            Text(model.hearOriginal
-                 ? "Je hoort nu het origineel, zonder bewerking."
-                 : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Divider()
-            Button(role: .destructive) {
-                model.resetAll()
-            } label: {
-                Label("Alle bewerkingen resetten", systemImage: "arrow.counterclockwise")
+            if volumeOpen {
+                FineSlider(
+                    label: "Volume",
+                    valueText: "\(Int((model.volume * 100).rounded()))%",
+                    value: $model.volume,
+                    range: 0...1.5,
+                    step: 0.01,
+                    inputTitle: "Volume instellen",
+                    inputHint: "Typ een volume tussen 0 en 150 procent, bijvoorbeeld 100.",
+                    toDisplay: { $0 * 100 },
+                    fromDisplay: { $0 / 100 },
+                    displayText: { "\(Int($0.rounded()))" },
+                    neutralValue: 1.0
+                )
+                FineSlider(
+                    label: "Fade-in",
+                    valueText: "\(decimal(model.fadeIn)) s",
+                    value: $model.fadeIn,
+                    range: 0...10,
+                    step: 0.5,
+                    inputTitle: "Fade-in instellen",
+                    inputHint: "Typ seconden tussen 0 en 10, bijvoorbeeld 2,5.",
+                    toDisplay: { $0 },
+                    fromDisplay: { $0 },
+                    displayText: { decimal($0) }
+                )
+                FineSlider(
+                    label: "Fade-out",
+                    valueText: "\(decimal(model.fadeOut)) s",
+                    value: $model.fadeOut,
+                    range: 0...10,
+                    step: 0.5,
+                    inputTitle: "Fade-out instellen",
+                    inputHint: "Typ seconden tussen 0 en 10, bijvoorbeeld 2,5.",
+                    toDisplay: { $0 },
+                    fromDisplay: { $0 },
+                    displayText: { decimal($0) }
+                )
+                Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
+                    .font(.subheadline)
+                Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
+                    .font(.subheadline)
+                Text(model.hearOriginal
+                     ? "Je hoort nu het origineel, zonder bewerking."
+                     : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                Button(role: .destructive) {
+                    model.resetAll()
+                } label: {
+                    Label("Alle bewerkingen resetten", systemImage: "arrow.counterclockwise")
+                }
             }
         }
     }
@@ -480,6 +539,11 @@ struct ContentView: View {
                     Button("Klaar") { showSaveSheet = false }
                 }
             }
+            .alert("Er ging iets mis", isPresented: errorBinding) {
+                Button("OK", role: .cancel) { model.errorMessage = nil }
+            } message: {
+                Text(model.errorMessage ?? "")
+            }
         }
     }
 
@@ -497,26 +561,6 @@ struct ContentView: View {
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
             .font(.headline)
-    }
-
-    private func sliderRow(
-        label: String,
-        valueText: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double
-    ) -> some View {
-        VStack(spacing: 2) {
-            HStack {
-                Text(label)
-                    .font(.subheadline)
-                Spacer()
-                Text(valueText)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range, step: step)
-        }
     }
 
     private func metadataField(label: String, text: Binding<String>) -> some View {
@@ -550,7 +594,10 @@ struct ContentView: View {
 
     private func presetButton(_ title: String, gains: [Double]) -> some View {
         Button(title) {
-            model.applyPreset(gains)
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                model.applyPreset(gains)
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -570,4 +617,258 @@ struct ContentView: View {
         let total = Int(seconds.rounded())
         return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
+}
+
+
+// MARK: - Sectiekop met in-/uitklappen, schakelaar en reset
+
+/// Kop van een bewerksectie: titel, chevron om in/uit te klappen,
+/// optioneel een aan/uit-schakelaar (equalizer) en een reset-pijl
+/// die alleen deze sectie terugzet.
+struct SectionHeader: View {
+    let title: String
+    let systemImage: String
+    @Binding var expanded: Bool
+    var toggle: Binding<Bool>? = nil
+    var reset: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label(title, systemImage: systemImage)
+                .font(.headline)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 32, height: 32)
+                    .background(Color(.tertiarySystemBackground), in: Circle())
+            }
+            .accessibilityLabel(expanded ? "\(title) inklappen" : "\(title) uitklappen")
+            Spacer()
+            if let toggle {
+                Toggle("", isOn: toggle)
+                    .labelsHidden()
+                    .accessibilityLabel("\(title) aan of uit")
+            }
+            Button {
+                reset()
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 32, height: 32)
+                    .background(Color(.tertiarySystemBackground), in: Circle())
+            }
+            .accessibilityLabel("\(title) resetten")
+        }
+    }
+}
+
+// MARK: - Fijne schuif met −/+, exacte waarde en typen
+
+/// Schuif met min- en plusknoppen voor fijne stappen (ingedrukt
+/// houden = versneld stappen) en een tikbare exacte waarde om het
+/// getal zelf te typen.
+struct FineSlider: View {
+    let label: String
+    let valueText: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let inputTitle: String
+    let inputHint: String
+    var toDisplay: (Double) -> Double
+    var fromDisplay: (Double) -> Double
+    var displayText: (Double) -> String
+    var neutralValue: Double? = nil
+
+    @State private var showInput = false
+    @State private var inputText = ""
+
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack {
+                Text(label)
+                    .font(.subheadline)
+                Spacer()
+                Button {
+                    inputText = displayText(toDisplay(value))
+                    showInput = true
+                } label: {
+                    Text(valueText)
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                }
+                .accessibilityLabel("\(label) is \(valueText). Tik om exact in te stellen")
+            }
+            HStack(spacing: 10) {
+                StepButton(systemName: "minus", accessibilityLabel: "\(label) verlagen") {
+                    stepBy(-step)
+                }
+                Slider(value: $value, in: range, step: step)
+                StepButton(systemName: "plus", accessibilityLabel: "\(label) verhogen") {
+                    stepBy(step)
+                }
+            }
+        }
+        .alert(inputTitle, isPresented: $showInput) {
+            TextField("Waarde", text: $inputText)
+                .keyboardType(.numbersAndPunctuation)
+            Button("Annuleren", role: .cancel) {}
+            Button("Stel in") { applyInput() }
+        } message: {
+            Text(inputHint)
+        }
+    }
+
+    private func stepBy(_ delta: Double) {
+        let old = value
+        let new = snapped(value + delta)
+        guard new != old else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            value = new
+        }
+        // Lichte tik bij elke stap; iets steviger bij neutraal
+        // (100% / 0), zodat je voelt dat je weer op normaal staat.
+        if let neutralValue, abs(new - neutralValue) < 0.0001, abs(old - neutralValue) > 0.0001 {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func snapped(_ raw: Double) -> Double {
+        let clamped = min(max(raw, range.lowerBound), range.upperBound)
+        let steps = ((clamped - range.lowerBound) / step).rounded()
+        return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
+    }
+
+    private func applyInput() {
+        let cleaned = inputText
+            .replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "%", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let typed = Double(cleaned) else { return }
+        withAnimation(.easeInOut(duration: 0.3)) {
+            value = snapped(fromDisplay(typed))
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+}
+
+/// Ronde −/+ -knop: één tik = één stap, ingedrukt houden = versneld
+/// doorstappen.
+struct StepButton: View {
+    let systemName: String
+    let accessibilityLabel: String
+    var size: CGFloat = 34
+    var action: () -> Void
+
+    @State private var pressStart: Date?
+    @State private var repeatTimer: Timer?
+    @State private var isPressing = false
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.subheadline.weight(.bold))
+            .frame(width: size, height: size)
+            .background(Color(.tertiarySystemBackground), in: Circle())
+            .opacity(isPressing ? 0.6 : 1)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard pressStart == nil else { return }
+                        pressStart = Date()
+                        isPressing = true
+                        let timer = Timer(
+                            fire: Date().addingTimeInterval(0.45),
+                            interval: 0.08,
+                            repeats: true
+                        ) { _ in action() }
+                        RunLoop.main.add(timer, forMode: .common)
+                        repeatTimer = timer
+                    }
+                    .onEnded { _ in
+                        let held = pressStart.map { Date().timeIntervalSince($0) } ?? 0
+                        repeatTimer?.invalidate()
+                        repeatTimer = nil
+                        pressStart = nil
+                        isPressing = false
+                        if held < 0.45 { action() }
+                    }
+            )
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+// MARK: - Eén verticale equalizerband
+
+/// Verticale band zoals in de referentie: waarde bovenaan, + boven de
+/// schuif, − eronder en het frequentielabel onderaan.
+struct EQBandColumn: View {
+    let label: String
+    @Binding var value: Double
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(eqValueText)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            StepButton(systemName: "plus", accessibilityLabel: "Band \(label) verhogen", size: 30) {
+                stepBand(by: 0.5)
+            }
+            Slider(value: $value, in: -12...12, step: 0.5)
+                .rotationEffect(.degrees(-90))
+                .frame(width: 150, height: 30)
+                .frame(width: 32, height: 150)
+                .accessibilityLabel("Equalizerband \(label)")
+                .accessibilityValue("\(eqValueText) decibel")
+            StepButton(systemName: "minus", accessibilityLabel: "Band \(label) verlagen", size: 30) {
+                stepBand(by: -0.5)
+            }
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+        }
+    }
+
+    private func stepBand(by delta: Double) {
+        let old = value
+        let new = min(12, max(-12, value + delta))
+        guard new != old else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            value = new
+        }
+        if new == 0, old != 0 {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private var eqValueText: String {
+        let text = String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+        return value >= 0 ? "+\(text)" : text
+    }
+}
+
+// MARK: - AirPlay-knop
+
+/// Systeemknop om de uitvoer te kiezen (AirPlay, Bluetooth, …).
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .systemBlue
+        picker.activeTintColor = .systemBlue
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }

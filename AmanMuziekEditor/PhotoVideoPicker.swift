@@ -155,3 +155,56 @@ struct CoverPhotoPicker: UIViewControllerRepresentable {
         return resized.jpegData(compressionQuality: 0.85)
     }
 }
+
+/// Kiezer voor muziek uit Bestanden. Bewust een UIKit-picker in plaats
+/// van SwiftUI's fileImporter: met asCopy: true kopieert iOS het gekozen
+/// bestand zelf naar de sandbox van de app. Dat omzeilt problemen met
+/// security-scoped toegang en iCloud-bestanden die nog niet gedownload
+/// zijn (bijv. muziek in Downloads of in mappen van andere apps), en
+/// met UTType.item is vrijwel alles selecteerbaar, ook bestanden
+/// zonder extensie. De app controleert daarna zelf of er bruikbaar
+/// geluid in zit en meldt dat eerlijk als dat niet zo is.
+struct DocumentMusicPicker: UIViewControllerRepresentable {
+    /// Gekopieerd bestand + nette naam, of een Nederlandse foutmelding.
+    /// nil/nil/nil betekent: geannuleerd (geen foutmelding tonen).
+    var onPick: (_ copiedURL: URL?, _ displayName: String?, _ errorMessage: String?) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.item],
+            asCopy: true
+        )
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: (URL?, String?, String?) -> Void
+
+        init(onPick: @escaping (URL?, String?, String?) -> Void) {
+            self.onPick = onPick
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            guard let url = urls.first else {
+                onPick(nil, nil, nil)
+                return
+            }
+            // asCopy: true — dit is al een kopie in onze sandbox.
+            onPick(url, url.lastPathComponent, nil)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(nil, nil, nil)
+        }
+    }
+}

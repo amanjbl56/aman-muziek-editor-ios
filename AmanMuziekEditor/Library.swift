@@ -29,6 +29,8 @@ struct LibraryItem: Codable, Identifiable, Sendable {
     var tempo: Double
     var pitchSemitones: Double
     var eqGains: [Double]
+    /// Equalizer stond aan bij deze versie (oudere items: aan).
+    var eqEnabled: Bool = true
     var volume: Double
     var formatLabel: String
 
@@ -45,10 +47,12 @@ struct LibraryItem: Codable, Identifiable, Sendable {
                     .replacingOccurrences(of: ",0", with: "")
                 result.append("Pitch \(pitchSemitones > 0 ? "+" : "")\(value)")
             }
-            if let preset = EQPresets.name(for: eqGains) {
-                if preset != "Normaal" { result.append("EQ \(preset)") }
-            } else if eqGains.contains(where: { abs($0) > 0.001 }) {
-                result.append("EQ aangepast")
+            if eqEnabled {
+                if let preset = EQPresets.name(for: eqGains) {
+                    if preset != "Normaal" { result.append("EQ \(preset)") }
+                } else if eqGains.contains(where: { abs($0) > 0.001 }) {
+                    result.append("EQ aangepast")
+                }
             }
             if abs(volume - 1.0) > 0.001 {
                 result.append("Volume \(Int((volume * 100).rounded()))%")
@@ -66,17 +70,17 @@ struct LibraryItem: Codable, Identifiable, Sendable {
 
 enum EQPresets {
     static let all: [(name: String, gains: [Double])] = [
-        ("Normaal", [0, 0, 0, 0, 0]),
-        ("Bas+", [7, 5, 1, 0, 0]),
-        ("Helder", [0, 0, 1, 4, 6]),
-        ("Stem", [-2, 0, 5, 4, 1]),
-        ("Dans", [6, 3, 0, 3, 5])
+        ("Normaal", [0, 0, 0, 0, 0, 0, 0, 0]),
+        ("Bas+", [7, 6, 3, 1, 0, 0, 0, 0]),
+        ("Helder", [0, 0, 0, 1, 2, 4, 5, 6]),
+        ("Stem", [-2, -1, 0, 3, 5, 4, 2, 0]),
+        ("Dans", [6, 5, 2, 0, 1, 3, 4, 5])
     ]
 
     static func name(for gains: [Double]) -> String? {
-        all.first { preset in
-            preset.gains.count == gains.count
-                && zip(preset.gains, gains).allSatisfy { abs($0 - $1) < 0.001 }
+        let migrated = EQBands.migrated(gains)
+        return all.first { preset in
+            zip(preset.gains, migrated).allSatisfy { abs($0 - $1) < 0.001 }
         }?.name
     }
 }
@@ -210,5 +214,31 @@ enum FileSizeFormat {
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "nl_NL")
         return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}
+
+extension LibraryItem {
+    /// Eigen decoder zodat bibliotheken uit v1/v2 (zonder
+    /// eqEnabled-veld) gewoon blijven laden; ontbreekt het veld,
+    /// dan stond de equalizer aan.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        kind = try container.decode(Kind.self, forKey: .kind)
+        title = try container.decode(String.self, forKey: .title)
+        artist = try container.decode(String.self, forKey: .artist)
+        album = try container.decode(String.self, forKey: .album)
+        fileName = try container.decode(String.self, forKey: .fileName)
+        coverFileName = try container.decodeIfPresent(String.self, forKey: .coverFileName)
+        duration = try container.decode(Double.self, forKey: .duration)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+        sourceItemID = try container.decodeIfPresent(UUID.self, forKey: .sourceItemID)
+        tempo = try container.decode(Double.self, forKey: .tempo)
+        pitchSemitones = try container.decode(Double.self, forKey: .pitchSemitones)
+        eqGains = EQBands.migrated(try container.decode([Double].self, forKey: .eqGains))
+        eqEnabled = try container.decodeIfPresent(Bool.self, forKey: .eqEnabled) ?? true
+        volume = try container.decode(Double.self, forKey: .volume)
+        formatLabel = try container.decode(String.self, forKey: .formatLabel)
     }
 }

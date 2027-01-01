@@ -109,7 +109,7 @@ enum AudioExporter {
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         let timePitch = AVAudioUnitTimePitch()
-        let eq = AVAudioUnitEQ(numberOfBands: 5)
+        let eq = AVAudioUnitEQ(numberOfBands: EQBands.count)
 
         timePitch.rate = Float(settings.tempo)
         timePitch.pitch = Float(settings.pitchSemitones * 100)
@@ -117,7 +117,8 @@ enum AudioExporter {
             band.filterType = .parametric
             band.frequency = EQBands.frequencies[index]
             band.bandwidth = 1.0
-            band.gain = index < settings.eqGains.count ? Float(settings.eqGains[index]) : 0
+            // EQ uit = bypass: alle banden op 0 dB, ook in de export.
+            band.gain = (settings.eqEnabled && index < settings.eqGains.count) ? Float(settings.eqGains[index]) : 0
             band.bypass = false
         }
         eq.globalGain = settings.volume > 0.001 ? Float(20 * log10(settings.volume)) : -96
