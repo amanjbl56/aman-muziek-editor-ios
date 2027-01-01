@@ -84,5 +84,3 @@ project.yml                   XcodeGen-projectdefinitie
 ```
 
 @Aman 👑
-
-<!-- diagnose -->

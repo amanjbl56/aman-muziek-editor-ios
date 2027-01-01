@@ -58,7 +58,6 @@ struct ContentView: View {
             colorScheme == .dark ? Color.black.opacity(0.88) : Color.white.opacity(0.88),
             for: .tabBar
         )
-        .toolbarBackgroundVisibility(.visible, for: .tabBar)
         .onAppear { refreshCoverCache() }
         .onChange(of: model.coverJPEGData) { _, _ in refreshCoverCache() }
         .sheet(isPresented: $showImporter) {
