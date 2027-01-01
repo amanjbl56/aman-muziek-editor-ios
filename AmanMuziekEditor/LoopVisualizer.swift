@@ -160,18 +160,18 @@ enum LoopDrawing {
         let lines = 16
         for line in 0..<lines {
             let phase = Double(line) * 0.55
-            let height = size.height * (0.10 + 0.30 * amp)
-                * (0.55 + 0.45 * sin(phase))
+            let heightFactor: Double = (0.10 + 0.30 * amp) * (0.55 + 0.45 * sin(phase))
+            let height: CGFloat = size.height * CGFloat(heightFactor)
             var path = Path()
             let steps = 48
             for step in 0...steps {
                 let x = size.width * CGFloat(step) / CGFloat(steps)
                 let fraction = Double(step) / Double(steps)
                 let envelope = sin(fraction * Double.pi)
-                let y = size.height / 2
-                    + CGFloat(sin(fraction * 6.5 + t * 1.6 + phase)
-                              + 0.5 * sin(fraction * 11 - t * 1.1 + phase * 2))
-                    * height * CGFloat(envelope)
+                let waveValue: Double = sin(fraction * 6.5 + t * 1.6 + phase)
+                    + 0.5 * sin(fraction * 11 - t * 1.1 + phase * 2)
+                let y: CGFloat = size.height / 2
+                    + CGFloat(waveValue) * height * CGFloat(envelope)
                 if step == 0 { path.move(to: CGPoint(x: x, y: y)) }
                 else { path.addLine(to: CGPoint(x: x, y: y)) }
             }
@@ -191,7 +191,8 @@ enum LoopDrawing {
         for index in 0..<count {
             let wave = 0.5 + 0.5 * sin(t * 3.2 + Double(index) * 0.65)
             let wave2 = 0.5 + 0.5 * sin(t * 5.1 - Double(index) * 1.15)
-            let height = size.height * CGFloat(0.08 + 0.82 * amp * (0.35 + 0.65 * wave * wave2))
+            let heightFactor: Double = 0.08 + 0.82 * amp * (0.35 + 0.65 * wave * wave2)
+            let height: CGFloat = size.height * CGFloat(heightFactor)
             let x = spacing + CGFloat(index) * (barWidth + spacing)
             let rect = CGRect(x: x, y: size.height - height - 6,
                               width: barWidth, height: height)
@@ -212,7 +213,8 @@ enum LoopDrawing {
         for ring in 0..<5 {
             let fraction = Double(ring) / 5
             let pulse = 0.82 + 0.18 * sin(t * 2.4 - fraction * 4) * amp
-            let radius = maxRadius * CGFloat((0.25 + 0.75 * fraction) * pulse)
+            let radiusFactor: Double = (0.25 + 0.75 * fraction) * pulse
+            let radius: CGFloat = maxRadius * CGFloat(radiusFactor)
             let rect = CGRect(x: center.x - radius, y: center.y - radius,
                               width: radius * 2, height: radius * 2)
             context.stroke(Path(ellipseIn: rect),
@@ -222,8 +224,9 @@ enum LoopDrawing {
         }
         for index in 0..<36 {
             let angle = Double(index) / 36 * 2 * Double.pi + t * 0.5
-            let radius = maxRadius * CGFloat(0.72 + 0.28 * amp
-                * (0.5 + 0.5 * sin(t * 4 + Double(index) * 1.3)))
+            let dotFactor: Double = 0.72 + 0.28 * amp
+                * (0.5 + 0.5 * sin(t * 4 + Double(index) * 1.3))
+            let radius: CGFloat = maxRadius * CGFloat(dotFactor)
             let point = CGPoint(x: center.x + CGFloat(cos(angle)) * radius,
                                 y: center.y + CGFloat(sin(angle)) * radius)
             let dot: CGFloat = 2.2 + 2.4 * CGFloat(amp) * CGFloat(pseudo(index, 3))
@@ -252,8 +255,9 @@ enum LoopDrawing {
                 let shape = pow(sin(fraction * Double.pi), 0.7)
                 let ripple = 0.55 + 0.45 * sin(fraction * 14 + t * (2.2 + Double(layer))
                                                + Double(layer) * 2)
-                let height = size.height * CGFloat(0.75 * amp * shape * ripple)
-                    * CGFloat(1 - Double(layer) * 0.22)
+                let heightFactor: Double = 0.75 * amp * shape * ripple
+                    * (1 - Double(layer) * 0.22)
+                let height: CGFloat = size.height * CGFloat(heightFactor)
                 path.addLine(to: CGPoint(x: x, y: base - height))
             }
             path.addLine(to: CGPoint(x: size.width, y: base))
@@ -328,7 +332,8 @@ enum LoopDrawing {
         for index in 0..<count {
             let wave = 0.5 + 0.5 * sin(t * 3.6 + Double(index) * 0.55)
             let wave2 = 0.5 + 0.5 * sin(t * 6.0 - Double(index) * 1.4)
-            let half = (size.height / 2 - 6) * CGFloat(0.10 + 0.90 * amp * (0.3 + 0.7 * wave * wave2))
+            let halfFactor: Double = 0.10 + 0.90 * amp * (0.3 + 0.7 * wave * wave2)
+            let half: CGFloat = (size.height / 2 - 6) * CGFloat(halfFactor)
             let x = spacing + CGFloat(index) * (barWidth + spacing)
             let rect = CGRect(x: x, y: middle - half, width: barWidth, height: half * 2)
             context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2),
