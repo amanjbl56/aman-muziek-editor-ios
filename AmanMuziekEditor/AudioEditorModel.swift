@@ -91,6 +91,14 @@ final class AudioEditorModel: ObservableObject {
     @Published var mp3Bitrate: Int = 320 { didSet { saveLastSettings() } }
     @Published var fadeIn: Double = 0 { didSet { saveLastSettings() } }
     @Published var fadeOut: Double = 0 { didSet { saveLastSettings() } }
+    /// Stapgrootte van de terug/vooruit-knoppen, in seconden.
+    @Published var skipSeconds: Double = 10 {
+        didSet {
+            UserDefaults.standard.set(skipSeconds, forKey: "stapSeconden")
+            MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
+            MPRemoteCommandCenter.shared().skipBackwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
+        }
+    }
     /// A/B-vergelijking: true = origineel horen, zonder bewerking.
     @Published var hearOriginal: Bool = false { didSet { applySettings() } }
 
@@ -198,6 +206,8 @@ final class AudioEditorModel: ObservableObject {
             if [128, 192, 320].contains(bitrate) { mp3Bitrate = bitrate }
             fadeIn = defaults.double(forKey: "laatsteFadeIn")
             fadeOut = defaults.double(forKey: "laatsteFadeOut")
+            let skip = defaults.double(forKey: "stapSeconden")
+            if [5.0, 10.0, 15.0, 30.0].contains(skip) { skipSeconds = skip }
         }
     }
 
@@ -716,20 +726,20 @@ final class AudioEditorModel: ObservableObject {
             return .success
         }
         center.skipForwardCommand.isEnabled = true
-        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
         center.skipForwardCommand.addTarget { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.seek(to: min(self.duration, self.currentTime + 10))
+                self.seek(to: min(self.duration, self.currentTime + self.skipSeconds))
             }
             return .success
         }
         center.skipBackwardCommand.isEnabled = true
-        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipSeconds)]
         center.skipBackwardCommand.addTarget { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.seek(to: max(0, self.currentTime - 10))
+                self.seek(to: max(0, self.currentTime - self.skipSeconds))
             }
             return .success
         }
@@ -971,6 +981,26 @@ final class AudioEditorModel: ObservableObject {
         currentSourceItemID = nil
         UserDefaults.standard.removeObject(forKey: "huidigItem")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    /// Totale grootte van een map in de bibliotheek, in bytes
+    /// (wordt in de UI alleen als MB/KB getoond).
+    func storageBytes(for kind: LibraryItem.Kind) -> Int64 {
+        libraryItems.filter { $0.kind == kind }
+            .reduce(0) { $0 + LibraryStore.fileSize(for: $1) }
+    }
+
+    /// Ruim tijdelijke bestanden op (renders/importkopieën).
+    func clearTemporaryFiles() {
+        let temp = FileManager.default.temporaryDirectory
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: temp, includingPropertiesForKeys: nil
+        ) {
+            for file in files {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        statusMessage = "Tijdelijke bestanden zijn opgeruimd."
     }
 
     static func fileSize(of url: URL) -> Int64 {

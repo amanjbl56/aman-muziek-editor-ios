@@ -20,6 +20,12 @@ struct ContentView: View {
     @AppStorage("sectieTempoOpen") private var tempoOpen = true
     @AppStorage("sectieEQOpen") private var eqOpen = true
     @AppStorage("sectieVolumeOpen") private var volumeOpen = true
+    /// Weergave: automatisch (volgt iOS), dag of nacht.
+    @AppStorage("weergaveModus") private var appearanceMode = "automatisch"
+    @AppStorage("trillingenAan") private var hapticsOn = true
+    @AppStorage("standaardFormaat") private var defaultFormat = "mp3"
+    @State private var coverGlowColor = Color.purple
+    @State private var showResetSettingsConfirm = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -32,7 +38,18 @@ struct ContentView: View {
             recentTab
                 .tabItem { Label("Recent", systemImage: "clock.arrow.circlepath") }
                 .tag(2)
+            settingsTab
+                .tabItem { Label("Instellingen", systemImage: "gearshape.fill") }
+                .tag(3)
         }
+        .preferredColorScheme(
+            appearanceMode == "dag" ? .light
+                : appearanceMode == "nacht" ? .dark
+                : nil
+        )
+        .toolbarBackground(.ultraThinMaterial, for: .tabBar)
+        .onAppear { updateCoverGlow() }
+        .onChange(of: model.coverJPEGData) { _, _ in updateCoverGlow() }
         .sheet(isPresented: $showImporter) {
             // UIKit-picker met asCopy: iOS kopieert het bestand zelf
             // naar de app (ook iCloud/Downloads/andere apps), zodat
@@ -123,7 +140,7 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .background(Color(.systemBackground))
+            .background { appBackground }
             .navigationTitle("Muziek Editor")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -137,7 +154,7 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .background(Color(.systemBackground))
+            .background { appBackground }
             .navigationTitle("Bibliotheek")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -151,9 +168,214 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .background(Color(.systemBackground))
+            .background { appBackground }
             .navigationTitle("Recent")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    // MARK: - Achtergrond met hoes-gloed
+
+    private var appBackground: some View {
+        ZStack {
+            Color(.systemBackground)
+            LinearGradient(
+                colors: [
+                    coverGlowColor.opacity(0.38),
+                    coverGlowColor.opacity(0.12),
+                    Color.clear
+                ],
+                startPoint: .top,
+                endPoint: .center
+            )
+            RadialGradient(
+                colors: [coverGlowColor.opacity(0.30), Color.clear],
+                center: .top,
+                startRadius: 40,
+                endRadius: 520
+            )
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.8), value: coverGlowColor)
+    }
+
+    /// Gemiddelde kleur van de hoesfoto als zachte gloed; zonder hoes
+    /// een rustig paars.
+    private func updateCoverGlow() {
+        guard let data = model.coverJPEGData, let image = UIImage(data: data),
+              let cgImage = image.cgImage else {
+            coverGlowColor = .purple
+            return
+        }
+        let size = CGSize(width: 1, height: 1)
+        UIGraphicsBeginImageContextWithOptions(size, true, 1)
+        defer { UIGraphicsEndImageContext() }
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(origin: .zero, size: size))
+        guard let pixels = context.data else { return }
+        let pixel = pixels.bindMemory(to: UInt8.self, capacity: 4)
+        coverGlowColor = Color(
+            red: Double(pixel[0]) / 255,
+            green: Double(pixel[1]) / 255,
+            blue: Double(pixel[2]) / 255
+        )
+    }
+
+    // MARK: - Tabblad Instellingen
+
+    private var settingsTab: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    card {
+                        sectionTitle("Weergave", systemImage: "circle.lefthalf.filled")
+                        Picker("Weergave", selection: $appearanceMode) {
+                            Label("Automatisch", systemImage: "iphone").tag("automatisch")
+                            Label("Dag", systemImage: "sun.max.fill").tag("dag")
+                            Label("Nacht", systemImage: "moon.fill").tag("nacht")
+                        }
+                        .pickerStyle(.segmented)
+                        Text(appearanceMode == "automatisch"
+                             ? "De app volgt de dag/nacht-stand van je iPhone."
+                             : appearanceMode == "dag"
+                             ? "Altijd lichte weergave."
+                             : "Altijd donkere weergave.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Trillingen bij knoppen", isOn: $hapticsOn)
+                            .font(.subheadline)
+                    }
+
+                    card {
+                        sectionTitle("Bewaren", systemImage: "square.and.arrow.down")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Standaardformaat")
+                                .font(.subheadline)
+                            Picker("Standaardformaat", selection: $defaultFormat) {
+                                Text("MP3").tag("mp3")
+                                Text("WAV").tag("wav")
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("MP3-kwaliteit")
+                                .font(.subheadline)
+                            Picker("MP3-kwaliteit", selection: $model.mp3Bitrate) {
+                                Text("128 kbps").tag(128)
+                                Text("192 kbps").tag(192)
+                                Text("320 kbps").tag(320)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        Toggle("Normaliseren standaard aan", isOn: $model.normalize)
+                            .font(.subheadline)
+                        Stepper("Fade-in standaard: \(Self.decimal(model.fadeIn)) s",
+                                value: $model.fadeIn, in: 0...10, step: 0.5)
+                            .font(.subheadline)
+                        Stepper("Fade-out standaard: \(Self.decimal(model.fadeOut)) s",
+                                value: $model.fadeOut, in: 0...10, step: 0.5)
+                            .font(.subheadline)
+                    }
+
+                    card {
+                        sectionTitle("Afspelen", systemImage: "play.circle")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Terug/vooruit stap")
+                                .font(.subheadline)
+                            Picker("Terug/vooruit stap", selection: $model.skipSeconds) {
+                                Text("5 s").tag(5.0)
+                                Text("10 s").tag(10.0)
+                                Text("15 s").tag(15.0)
+                                Text("30 s").tag(30.0)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        Text("Muziek blijft spelen met het scherm uit en is te bedienen via het Bedieningspaneel, het vergrendelscherm en AirPlay (knop bij Afspelen).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    card {
+                        sectionTitle("Opslag", systemImage: "internaldrive")
+                        HStack {
+                            Text("Map Origineel")
+                            Spacer()
+                            Text(FileSizeFormat.text(bytes: model.storageBytes(for: .original)))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        HStack {
+                            Text("Map Bewerkt")
+                            Spacer()
+                            Text(FileSizeFormat.text(bytes: model.storageBytes(for: .edited)))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline)
+                        Button {
+                            model.clearRecent()
+                        } label: {
+                            Label("Wis recente muziek", systemImage: "clock.arrow.circlepath")
+                        }
+                        Button {
+                            model.clearTemporaryFiles()
+                        } label: {
+                            Label("Tijdelijke bestanden opruimen", systemImage: "trash")
+                        }
+                        Text("Recent wissen verwijdert geen muziek; je mappen blijven staan.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    card {
+                        sectionTitle("Instellingen terugzetten", systemImage: "arrow.counterclockwise")
+                        Button(role: .destructive) {
+                            showResetSettingsConfirm = true
+                        } label: {
+                            Label("Alle instellingen terugzetten", systemImage: "arrow.counterclockwise")
+                        }
+                        Text("Tempo, pitch, equalizer, volume, fades en weergave gaan terug naar normaal. Je muziek wordt niet verwijderd.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(spacing: 2) {
+                        Text("Aman Muziek Editor · versie 3.0")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Text("@Aman 👑")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding()
+            }
+            .background { appBackground }
+            .navigationTitle("Instellingen")
+            .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog(
+                "Alle instellingen terugzetten?",
+                isPresented: $showResetSettingsConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Terugzetten", role: .destructive) {
+                    model.resetAll()
+                    model.mp3Bitrate = 320
+                    model.skipSeconds = 10
+                    appearanceMode = "automatisch"
+                    hapticsOn = true
+                    defaultFormat = "mp3"
+                    tempoOpen = true
+                    eqOpen = true
+                    volumeOpen = true
+                }
+                Button("Annuleren", role: .cancel) {}
+            } message: {
+                Text("Je muziek in Origineel en Bewerkt blijft gewoon staan.")
+            }
         }
     }
 
@@ -217,6 +439,22 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .accessibilityLabel("AirPlay: kies waar de muziek speelt")
             }
+            coverPreview(size: 190)
+                .frame(maxWidth: .infinity)
+                .shadow(color: coverGlowColor.opacity(0.55), radius: 26, y: 10)
+                .scaleEffect(model.isPlaying ? 1.0 : 0.97)
+                .animation(.spring(response: 0.5, dampingFraction: 0.8), value: model.isPlaying)
+            Text(model.metaTitle.isEmpty ? model.fileName : model.metaTitle)
+                .font(.title3.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+            if !model.metaArtist.isEmpty {
+                Text(model.metaArtist)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
             HStack {
                 Text(timeString(scrubbing ? scrubTime : model.currentTime))
                     .font(.caption.monospacedDigit())
@@ -244,23 +482,35 @@ struct ContentView: View {
             }
             HStack(spacing: 28) {
                 Button {
-                    model.seek(to: max(0, model.currentTime - 10))
+                    model.seek(to: max(0, model.currentTime - model.skipSeconds))
                 } label: {
-                    Image(systemName: "gobackward.10")
-                        .font(.title2)
+                    VStack(spacing: 1) {
+                        Image(systemName: "gobackward")
+                            .font(.title2)
+                        Text("\(Int(model.skipSeconds))s")
+                            .font(.caption2.monospacedDigit())
+                    }
                 }
+                .accessibilityLabel("\(Int(model.skipSeconds)) seconden terug")
                 Button {
                     model.togglePlayPause()
                 } label: {
                     Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 56))
+                        .font(.system(size: 62))
+                        .contentTransition(.symbolEffect(.replace))
+                        .shadow(color: coverGlowColor.opacity(0.5), radius: 14, y: 5)
                 }
                 Button {
-                    model.seek(to: min(model.duration, model.currentTime + 10))
+                    model.seek(to: min(model.duration, model.currentTime + model.skipSeconds))
                 } label: {
-                    Image(systemName: "goforward.10")
-                        .font(.title2)
+                    VStack(spacing: 1) {
+                        Image(systemName: "goforward")
+                            .font(.title2)
+                        Text("\(Int(model.skipSeconds))s")
+                            .font(.caption2.monospacedDigit())
+                    }
                 }
+                .accessibilityLabel("\(Int(model.skipSeconds)) seconden vooruit")
             }
             .frame(maxWidth: .infinity)
         }
@@ -474,6 +724,13 @@ struct ContentView: View {
                     card {
                         sectionTitle("Formaat & grootte", systemImage: "doc")
                         VStack(alignment: .leading, spacing: 6) {
+                            Text("Formaat")
+                                .font(.subheadline)
+                            Picker("Formaat", selection: $defaultFormat) {
+                                Text("MP3").tag("mp3")
+                                Text("WAV").tag("wav")
+                            }
+                            .pickerStyle(.segmented)
                             Text("MP3-kwaliteit")
                                 .font(.subheadline)
                             Picker("MP3-kwaliteit", selection: $model.mp3Bitrate) {
@@ -489,25 +746,26 @@ struct ContentView: View {
                         Text("MP3 wordt ongeveer \(FileSizeFormat.text(bytes: model.expectedMP3Size))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 12) {
-                            Button {
-                                model.export(format: .wav)
-                            } label: {
-                                Label("Bewaar WAV", systemImage: "waveform")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.isExporting)
-
-                            Button {
-                                model.export(format: .mp3)
-                            } label: {
-                                Label("Bewaar MP3", systemImage: "music.note")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.isExporting)
+                        Button {
+                            model.export(format: defaultFormat == "wav" ? .wav : .mp3)
+                        } label: {
+                            Label("Bewaar als \(defaultFormat == "wav" ? "WAV" : "MP3")",
+                                  systemImage: defaultFormat == "wav" ? "waveform" : "music.note")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.isExporting)
+                        Button {
+                            model.export(format: defaultFormat == "wav" ? .mp3 : .wav)
+                        } label: {
+                            Label("Liever als \(defaultFormat == "wav" ? "MP3" : "WAV") bewaren",
+                                  systemImage: "arrow.left.arrow.right")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(model.isExporting)
                         if model.isExporting {
                             HStack(spacing: 10) {
                                 ProgressView()
@@ -531,7 +789,7 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .background(Color(.systemBackground))
+            .background { appBackground }
             .navigationTitle("Bewaren")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -555,7 +813,12 @@ struct ContentView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22)
+                .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 16, y: 8)
     }
 
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
@@ -597,7 +860,7 @@ struct ContentView: View {
             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                 model.applyPreset(gains)
             }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -733,9 +996,9 @@ struct FineSlider: View {
         // Lichte tik bij elke stap; iets steviger bij neutraal
         // (100% / 0), zodat je voelt dat je weer op normaal staat.
         if let neutralValue, abs(new - neutralValue) < 0.0001, abs(old - neutralValue) > 0.0001 {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
     }
 
@@ -754,7 +1017,7 @@ struct FineSlider: View {
         withAnimation(.easeInOut(duration: 0.3)) {
             value = snapped(fromDisplay(typed))
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     }
 }
 
@@ -846,9 +1109,9 @@ struct EQBandColumn: View {
             value = new
         }
         if new == 0, old != 0 {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if UserDefaults.standard.object(forKey: "trillingenAan") == nil || UserDefaults.standard.bool(forKey: "trillingenAan") { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
     }
 

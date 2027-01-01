@@ -101,7 +101,12 @@ struct LibraryCard: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
         .confirmationDialog(
             "“\(itemToDelete?.title ?? "")” verwijderen?",
             isPresented: Binding(
@@ -195,7 +200,8 @@ struct LibraryCard: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.purple.opacity(0.25), in: Capsule())
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay { Capsule().strokeBorder(Color.purple.opacity(0.45), lineWidth: 1) }
                     }
                     Text("\(timeString(item.duration)) · \(dateString(item.createdAt))")
                         .font(.caption2)
