@@ -829,6 +829,17 @@ struct ContentView: View {
                     slowedPresetButton("Klassiek", factor: 0.80, reverb: 0.45, space: "groot")
                     slowedPresetButton("Diep", factor: 0.70, reverb: 0.65, space: "kathedraal")
                     slowedPresetButton("Droom", factor: 0.75, reverb: 0.80, space: "kathedraal")
+                    Button("Glooiend") {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                            model.applyGlooiendPreset()
+                        }
+                        if hapticsOn {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    }
+                    .buttonStyle(SoftBorderedStyle())
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Preset Glooiend: slowed 88 procent, reverb 35 procent kathedraal, warme bas, zachte fades")
                 }
                 FineSlider(
                     label: "Slowed",

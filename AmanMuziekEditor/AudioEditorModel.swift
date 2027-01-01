@@ -870,6 +870,26 @@ final class AudioEditorModel: ObservableObject {
         reverbSpace = space
     }
 
+    /// Preset "Glooiend": slowed 88% (toon zakt mee, ongeveer
+    /// -2 halve tonen), reverb 35% kathedraal, warme EQ
+    /// (bas +4/+3 dB, hoog -2 dB), fades en normaliseren aan.
+    /// Alles blijft daarna gewoon bij te stellen.
+    func applyGlooiendPreset() {
+        slowedEnabled = true
+        slowedFactor = 0.88
+        reverbAmount = 0.35
+        reverbSpace = "kathedraal"
+        pitchSemitones = 0
+        eqEnabled = true
+        eqGains = [4, 3, 0, 0, 0, 0, -2, -2]
+        fadeIn = 1.5
+        fadeOut = 3.5
+        normalize = true
+        volume = 1.0
+        hearOriginal = false
+        statusMessage = "Preset Glooiend staat klaar: slowed 88%, reverb 35% (kathedraal), warme bas en zachte fades. Stel gerust bij."
+    }
+
     func resetVolumeEffects() {
         volume = 1.0
         fadeIn = 0
