@@ -145,17 +145,35 @@ enum LibraryStore {
         try? data.write(to: dir.appendingPathComponent("library.json"), options: .atomic)
     }
 
+    /// Cache van bestandsgroottes: rijen vragen dit bij elke render,
+    /// en een schijfstat per rij per frame maakte wisselen traag.
+    /// Bestandsnamen zijn uniek, dus de grootte verandert niet.
+    private static var sizeCache: [String: Int64] = [:]
+    private static let sizeCacheLock = NSLock()
+
     /// Exacte grootte van het bestand van een item, in bytes.
     static func fileSize(for item: LibraryItem) -> Int64 {
-        guard let url = fileURL(for: item),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+        guard let url = fileURL(for: item) else { return 0 }
+        sizeCacheLock.lock()
+        if let cached = sizeCache[url.path] {
+            sizeCacheLock.unlock()
+            return cached
+        }
+        sizeCacheLock.unlock()
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? NSNumber else { return 0 }
+        sizeCacheLock.lock()
+        sizeCache[url.path] = size.int64Value
+        sizeCacheLock.unlock()
         return size.int64Value
     }
 
     /// Verwijder bestand + hoesfoto van een item.
     static func deleteFiles(for item: LibraryItem) {
         if let fileURL = fileURL(for: item) {
+            sizeCacheLock.lock()
+            sizeCache.removeValue(forKey: fileURL.path)
+            sizeCacheLock.unlock()
             try? FileManager.default.removeItem(at: fileURL)
         }
         if let coverURL = coverURL(for: item) {

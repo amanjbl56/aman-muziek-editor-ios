@@ -154,7 +154,7 @@ struct ContentView: View {
     private var editTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     if model.isImporting {
                         card {
                             HStack(spacing: 10) {
@@ -207,7 +207,7 @@ struct ContentView: View {
     private var libraryTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     LibraryCard(model: model, mode: .library) { item in
                         model.playInPlayer(item, queue: model.playerItems)
                         selectedTab = "player"
@@ -227,7 +227,7 @@ struct ContentView: View {
     private var playerTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     PlayerView(model: model) { item in
                         model.editLibraryItem(item)
                         selectedTab = "bewerken"
@@ -280,8 +280,19 @@ struct ContentView: View {
     }
 
     private func refreshStorage() {
-        storageOriginal = model.storageBytes(for: .original)
-        storageEdited = model.storageBytes(for: .edited)
+        // Tellen gebeurt op de achtergrond; de UI blijft direct
+        // reageren bij het openen/wisselen van Instellingen.
+        let items = model.libraryItems
+        Task.detached(priority: .utility) {
+            let original = items.filter { $0.kind == .original }
+                .reduce(Int64(0)) { $0 + LibraryStore.fileSize(for: $1) }
+            let edited = items.filter { $0.kind == .edited }
+                .reduce(Int64(0)) { $0 + LibraryStore.fileSize(for: $1) }
+            await MainActor.run {
+                storageOriginal = original
+                storageEdited = edited
+            }
+        }
     }
 
     // MARK: - Tabblad Instellingen
@@ -289,7 +300,7 @@ struct ContentView: View {
     private var settingsTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     card {
                         sectionTitle("Weergave", systemImage: "circle.lefthalf.filled")
                         GlassSegmented(
@@ -837,7 +848,7 @@ struct ContentView: View {
     private var saveSheet: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     card {
                         sectionTitle("Titel & hoes", systemImage: "music.note")
                         Text("Pas hier titel, artiest, album en hoesfoto aan. De titel wordt ook de bestandsnaam. Je mag dit overslaan en direct bewaren.")
@@ -1002,8 +1013,8 @@ struct ContentView: View {
         // Eén zachte, diepe schaduw per kader (elevation), zodat
         // de kaart mooi zweeft zonder fps te kosten.
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.60 : 0.16),
-            radius: 18, y: 9
+            color: .black.opacity(colorScheme == .dark ? 0.55 : 0.14),
+            radius: 11, y: 6
         )
     }
 
@@ -1020,9 +1031,9 @@ struct ContentView: View {
     private func themeCard(_ theme: AppTheme) -> some View {
         let selected = themeID == theme.id
         return Button {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                themeID = theme.id
-            }
+            // Direct wisselen zonder animatie: alleen kleuren
+            // veranderen, geen dure overgang over alle kaders.
+            themeID = theme.id
             if hapticsOn {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
@@ -1424,7 +1435,7 @@ struct GlassSegmented: View {
         HStack(spacing: 4) {
             ForEach(options, id: \.value) { option in
                 Button {
-                    withAnimation(reduceAnimations ? nil : .spring(response: 0.38, dampingFraction: 0.85)) {
+                    withAnimation(reduceAnimations ? nil : .spring(response: 0.28, dampingFraction: 0.92)) {
                         selection = option.value
                     }
                 } label: {

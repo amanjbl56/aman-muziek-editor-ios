@@ -355,8 +355,10 @@ struct PlayerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
             } else {
-                ForEach(visibleItems) { item in
-                    row(for: item)
+                LazyVStack(spacing: 10) {
+                    ForEach(visibleItems) { item in
+                        row(for: item)
+                    }
                 }
             }
         }
@@ -488,8 +490,8 @@ struct PlayerView: View {
             }
         }
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.60 : 0.16),
-            radius: 18, y: 9
+            color: .black.opacity(colorScheme == .dark ? 0.55 : 0.14),
+            radius: 11, y: 6
         )
     }
 
@@ -501,7 +503,9 @@ struct PlayerView: View {
         if let cached = Self.thumbCache.object(forKey: key) { return cached }
         guard let coverURL = LibraryStore.coverURL(for: item),
               let data = try? Data(contentsOf: coverURL),
-              let image = UIImage(data: data) else { return nil }
+              let full = UIImage(data: data),
+              let image = full.preparingThumbnail(of: CGSize(width: 240, height: 240))
+        else { return nil }
         Self.thumbCache.setObject(image, forKey: key)
         return image
     }

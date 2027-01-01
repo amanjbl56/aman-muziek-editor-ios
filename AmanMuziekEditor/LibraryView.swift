@@ -84,6 +84,7 @@ struct LibraryCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
             } else {
+                LazyVStack(spacing: 10) {
                 ForEach(visibleItems) { item in
                     row(for: item)
                         .padding(10)
@@ -102,6 +103,7 @@ struct LibraryCard: View {
                                     )
                                 }
                         }
+                }
                 }
             }
 
@@ -157,8 +159,8 @@ struct LibraryCard: View {
         // Eén zachte, diepe schaduw per kader (elevation), zodat
         // de kaart mooi zweeft zonder fps te kosten.
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.60 : 0.16),
-            radius: 18, y: 9
+            color: .black.opacity(colorScheme == .dark ? 0.55 : 0.14),
+            radius: 11, y: 6
         )
         .confirmationDialog(
             "“\(itemToDelete?.title ?? "")” verwijderen?",
@@ -319,7 +321,9 @@ struct LibraryCard: View {
         if let cached = Self.thumbCache.object(forKey: key) { return cached }
         guard let coverURL = LibraryStore.coverURL(for: item),
               let data = try? Data(contentsOf: coverURL),
-              let image = UIImage(data: data) else { return nil }
+              let full = UIImage(data: data),
+              let image = full.preparingThumbnail(of: CGSize(width: 120, height: 120))
+        else { return nil }
         Self.thumbCache.setObject(image, forKey: key)
         return image
     }
