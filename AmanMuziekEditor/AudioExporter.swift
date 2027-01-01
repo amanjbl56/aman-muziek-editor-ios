@@ -111,8 +111,10 @@ enum AudioExporter {
         let timePitch = AVAudioUnitTimePitch()
         let eq = AVAudioUnitEQ(numberOfBands: EQBands.count)
 
-        timePitch.rate = Float(settings.tempo)
-        timePitch.pitch = Float(settings.pitchSemitones * 100)
+        let slowed = settings.slowedEnabled ? settings.slowedFactor : 1.0
+        timePitch.rate = Float(settings.tempo * slowed)
+        let slowedPitch = slowed > 0 ? 12 * log2(slowed) : 0
+        timePitch.pitch = Float((settings.pitchSemitones + slowedPitch) * 100)
         for (index, band) in eq.bands.enumerated() {
             band.filterType = .parametric
             band.frequency = EQBands.frequencies[index]
@@ -123,12 +125,22 @@ enum AudioExporter {
         }
         eq.globalGain = settings.volume > 0.001 ? Float(20 * log10(settings.volume)) : -96
 
+        let reverb = AVAudioUnitReverb()
+        switch settings.reverbSpace {
+        case "klein": reverb.loadFactoryPreset(.smallRoom)
+        case "kathedraal": reverb.loadFactoryPreset(.cathedral)
+        default: reverb.loadFactoryPreset(.largeRoom)
+        }
+        reverb.wetDryMix = settings.slowedEnabled
+            ? Float(min(1, max(0, settings.reverbAmount)) * 100) : 0
         engine.attach(player)
         engine.attach(timePitch)
         engine.attach(eq)
+        engine.attach(reverb)
         engine.connect(player, to: timePitch, format: renderFormat)
         engine.connect(timePitch, to: eq, format: renderFormat)
-        engine.connect(eq, to: engine.mainMixerNode, format: renderFormat)
+        engine.connect(eq, to: reverb, format: renderFormat)
+        engine.connect(reverb, to: engine.mainMixerNode, format: renderFormat)
 
         let maxFrames: AVAudioFrameCount = 4096
         try engine.enableManualRenderingMode(.offline, format: renderFormat, maximumFrameCount: maxFrames)
@@ -175,8 +187,8 @@ enum AudioExporter {
 
         // Verwachte lengte na tempo-aanpassing, plus een korte staart
         // voor de vertraging van het tempo/pitch-effect.
-        let expectedFrames = Int64(ceil(Double(trimFrames) / settings.tempo * (renderRate / sourceRate)))
-            + Int64(renderRate * 0.05)
+        let expectedFrames = Int64(ceil(Double(trimFrames) / (settings.tempo * slowed) * (renderRate / sourceRate)))
+            + Int64(renderRate * (settings.slowedEnabled && settings.reverbAmount > 0.001 ? 1.5 : 0.05))
         var rendered: Int64 = 0
 
         while rendered < expectedFrames {

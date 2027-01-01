@@ -62,6 +62,7 @@ struct ContentView: View {
     @AppStorage("sectieVolumeOpen") private var volumeOpen = true
     /// Knippen staat standaard ingeklapt: hij gebruikt het niet vaak.
     @AppStorage("sectieKnippenOpen") private var trimOpen = false
+    @AppStorage("sectieSlowedOpen") private var slowedOpen = true
     /// Gekozen muziek-loop mode (Bewerken én Player).
     @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
     private var loopMode: LoopMode { LoopMode(rawValue: loopModeRaw) ?? .golven }
@@ -174,6 +175,7 @@ struct ContentView: View {
                     if model.hasFile {
                         playerCard
                         tempoPitchCard
+                        slowedReverbCard
                         equalizerCard
                         volumeEffectsCard
                         trimCard
@@ -621,6 +623,7 @@ struct ContentView: View {
                     eqOpen = true
                     volumeOpen = true
                     trimOpen = false
+                    slowedOpen = true
                     loopModeRaw = LoopMode.golven.rawValue
                 }
                 Button("Annuleren", role: .cancel) {}
@@ -800,6 +803,88 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Eigen kader direct onder Tempo & Pitch.
+    private var slowedReverbCard: some View {
+        card {
+            SectionHeader(
+                title: "Slowed & Reverb",
+                systemImage: "waveform.path.ecg.rectangle",
+                expanded: $slowedOpen,
+                toggle: $model.slowedEnabled,
+                reset: { model.resetSlowedReverb() }
+            )
+            if slowedOpen {
+                Text(model.slowedEnabled
+                     ? "Slowed werkt bovenop Tempo & Pitch hierboven: langzamer én lager van toon, zoals het hoort. “Origineel horen” zet het ook uit."
+                     : "Zet de schakelaar aan voor het slowed & reverb-effect. Het werkt bovenop Tempo & Pitch hierboven.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 76), spacing: 8)],
+                    spacing: 8
+                ) {
+                    slowedPresetButton("Licht", factor: 0.90, reverb: 0.25, space: "klein")
+                    slowedPresetButton("Klassiek", factor: 0.80, reverb: 0.45, space: "groot")
+                    slowedPresetButton("Diep", factor: 0.70, reverb: 0.65, space: "kathedraal")
+                    slowedPresetButton("Droom", factor: 0.75, reverb: 0.80, space: "kathedraal")
+                }
+                FineSlider(
+                    label: "Slowed",
+                    valueText: "\(Int((model.slowedFactor * 100).rounded()))%",
+                    value: $model.slowedFactor,
+                    range: 0.5...1.0,
+                    step: 0.01,
+                    inputTitle: "Slowed instellen",
+                    inputHint: "Typ een percentage tussen 50 en 100, bijvoorbeeld 80. Lager is langzamer en lager van toon.",
+                    toDisplay: { $0 * 100 },
+                    fromDisplay: { $0 / 100 },
+                    displayText: { "\(Int($0.rounded()))" },
+                    neutralValue: 1.0
+                )
+                FineSlider(
+                    label: "Reverb",
+                    valueText: "\(Int((model.reverbAmount * 100).rounded()))%",
+                    value: $model.reverbAmount,
+                    range: 0...1,
+                    step: 0.01,
+                    inputTitle: "Reverb instellen",
+                    inputHint: "Typ een percentage tussen 0 en 100, bijvoorbeeld 45.",
+                    toDisplay: { $0 * 100 },
+                    fromDisplay: { $0 / 100 },
+                    displayText: { "\(Int($0.rounded()))" },
+                    neutralValue: 0
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Ruimte")
+                        .font(.subheadline)
+                    GlassSegmented(
+                        options: [("klein", "Klein"), ("groot", "Groot"), ("kathedraal", "Kathedraal")],
+                        selection: $model.reverbSpace
+                    )
+                }
+                if !model.slowedEnabled {
+                    Text("De schuiven staan klaar; zet de schakelaar rechtsboven aan om het te horen en mee te bewaren.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func slowedPresetButton(_ title: String, factor: Double,
+                                    reverb: Double, space: String) -> some View {
+        Button(title) {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                model.applySlowedPreset(factor: factor, reverb: reverb, space: space)
+            }
+            if hapticsOn {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+        .buttonStyle(SoftBorderedStyle())
+        .frame(maxWidth: .infinity)
     }
 
     private var equalizerCard: some View {

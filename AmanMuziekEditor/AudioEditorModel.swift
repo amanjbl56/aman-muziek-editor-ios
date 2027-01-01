@@ -15,6 +15,10 @@ struct ExportSettings: Sendable {
     var mp3Bitrate: Int        // 128 / 192 / 320
     var fadeIn: Double         // seconden
     var fadeOut: Double        // seconden
+    var slowedEnabled: Bool = false
+    var slowedFactor: Double = 1.0   // 0,5 ... 1,0
+    var reverbAmount: Double = 0     // 0 ... 1 (wet/dry)
+    var reverbSpace: String = "groot" // klein / groot / kathedraal
     var trimStart: Double = 0  // knippunt begin (seconden in origineel)
     var trimEnd: Double = 0    // knippunt einde; 0 = tot het einde
 }
@@ -121,6 +125,17 @@ final class AudioEditorModel: ObservableObject {
     }
     /// A/B-vergelijking: true = origineel horen, zonder bewerking.
     @Published var hearOriginal: Bool = false { didSet { applySettings() } }
+    /// Slowed & Reverb: eigen sectie onder Tempo & Pitch.
+    /// Regel: Slowed werkt bovenop tempo/pitch — de snelheid wordt
+    /// tempo × slowed en de toonhoogte zakt mee (zoals slowed hoort).
+    @Published var slowedEnabled: Bool = false { didSet { applySettings(); saveLastSettings() } }
+    @Published var slowedFactor: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
+    @Published var reverbAmount: Double = 0 { didSet { applySettings(); saveLastSettings() } }
+    @Published var reverbSpace: String = "groot" {
+        didSet { applyReverbSpace(); applySettings(); saveLastSettings() }
+    }
+    /// Effectieve slowed-factor (1 = geen effect).
+    var effectiveSlowed: Double { slowedEnabled ? slowedFactor : 1.0 }
     /// Knippunten in seconden van het geopende nummer.
     @Published private(set) var trimStart: Double = 0
     @Published private(set) var trimEnd: Double = 0
@@ -212,6 +227,7 @@ final class AudioEditorModel: ObservableObject {
     private let player = AVAudioPlayerNode()
     private let timePitch = AVAudioUnitTimePitch()
     private let eq = AVAudioUnitEQ(numberOfBands: EQBands.count)
+    private let reverb = AVAudioUnitReverb()
     private var wasPlayingBeforeInterruption = false
     // Soepele parameter-overgangen: de audioketen volgt de doelwaarden
     // met een korte ramp, zodat schuiven geen klikken of sprongen geeft.
@@ -219,6 +235,7 @@ final class AudioEditorModel: ObservableObject {
     private var appliedPitch: Double = 0
     private var appliedEQGains: [Double] = EQBands.zeros
     private var appliedVolume: Double = 1.0
+    private var appliedReverb: Double = 0
     private var smoothingTimer: Timer?
     private var saveSettingsWorkItem: DispatchWorkItem?
     private var lastNowPlayingRateUpdate: Date = .distantPast
@@ -233,6 +250,8 @@ final class AudioEditorModel: ObservableObject {
         engine.attach(player)
         engine.attach(timePitch)
         engine.attach(eq)
+        engine.attach(reverb)
+        reverb.wetDryMix = 0
         for (index, band) in eq.bands.enumerated() {
             band.filterType = .parametric
             band.frequency = EQBands.frequencies[index]
@@ -292,6 +311,10 @@ final class AudioEditorModel: ObservableObject {
         defaults.set(mp3Bitrate, forKey: "laatsteBitrate")
         defaults.set(fadeIn, forKey: "laatsteFadeIn")
         defaults.set(fadeOut, forKey: "laatsteFadeOut")
+        defaults.set(slowedEnabled, forKey: "slowedAan")
+        defaults.set(slowedFactor, forKey: "laatsteSlowed")
+        defaults.set(reverbAmount, forKey: "laatsteReverb")
+        defaults.set(reverbSpace, forKey: "reverbRuimte")
     }
 
     private func loadLastSettings() {
@@ -311,6 +334,14 @@ final class AudioEditorModel: ObservableObject {
             if [128, 192, 320].contains(bitrate) { mp3Bitrate = bitrate }
             fadeIn = defaults.double(forKey: "laatsteFadeIn")
             fadeOut = defaults.double(forKey: "laatsteFadeOut")
+            slowedEnabled = defaults.bool(forKey: "slowedAan")
+            let slowed = defaults.double(forKey: "laatsteSlowed")
+            if slowed >= 0.5, slowed <= 1.0 { slowedFactor = slowed }
+            reverbAmount = min(1, max(0, defaults.double(forKey: "laatsteReverb")))
+            if let space = defaults.string(forKey: "reverbRuimte"),
+               ["klein", "groot", "kathedraal"].contains(space) {
+                reverbSpace = space
+            }
             let skip = defaults.double(forKey: "stapSeconden")
             if [5.0, 10.0, 15.0, 30.0].contains(skip) { skipSeconds = skip }
         }
@@ -337,6 +368,10 @@ final class AudioEditorModel: ObservableObject {
             mp3Bitrate: mp3Bitrate,
             fadeIn: fadeIn,
             fadeOut: fadeOut,
+            slowedEnabled: slowedEnabled,
+            slowedFactor: slowedFactor,
+            reverbAmount: reverbAmount,
+            reverbSpace: reverbSpace,
             trimStart: isTrimmed ? trimStart : 0,
             trimEnd: isTrimmed ? effectiveTrimEnd : 0
         )
@@ -518,9 +553,11 @@ final class AudioEditorModel: ObservableObject {
         engine.disconnectNodeOutput(player)
         engine.disconnectNodeOutput(timePitch)
         engine.disconnectNodeOutput(eq)
+        engine.disconnectNodeOutput(reverb)
         engine.connect(player, to: timePitch, format: format)
         engine.connect(timePitch, to: eq, format: format)
-        engine.connect(eq, to: engine.mainMixerNode, format: format)
+        engine.connect(eq, to: reverb, format: format)
+        engine.connect(reverb, to: engine.mainMixerNode, format: format)
 
         audioFile = file
         fileURL = url
@@ -696,10 +733,25 @@ final class AudioEditorModel: ObservableObject {
     /// Doelwaarden voor de audioketen (A/B: origineel = neutraal,
     /// EQ uit = alle banden vlak).
     private var targetTempo: Double {
-        playbackMode == .player || hearOriginal ? 1.0 : tempo
+        playbackMode == .player || hearOriginal ? 1.0 : tempo * effectiveSlowed
     }
     private var targetPitch: Double {
-        playbackMode == .player || hearOriginal ? 0 : pitchSemitones
+        if playbackMode == .player || hearOriginal { return 0 }
+        // Slowed verlaagt de toonhoogte mee: 80% = ongeveer -3,9 halve tonen.
+        let slowedPitch = effectiveSlowed > 0 ? 12 * log2(effectiveSlowed) : 0
+        return pitchSemitones + slowedPitch
+    }
+    private var targetReverb: Double {
+        playbackMode == .player || hearOriginal || !slowedEnabled ? 0 : reverbAmount
+    }
+
+    private func applyReverbSpace() {
+        switch reverbSpace {
+        case "klein": reverb.loadFactoryPreset(.smallRoom)
+        case "kathedraal": reverb.loadFactoryPreset(.cathedral)
+        default: reverb.loadFactoryPreset(.largeRoom)
+        }
+        reverb.wetDryMix = Float(appliedReverb * 100)
     }
     private var targetEQGains: [Double] {
         if playbackMode == .player || hearOriginal || !eqEnabled { return EQBands.zeros }
@@ -724,6 +776,7 @@ final class AudioEditorModel: ObservableObject {
             appliedPitch = targetPitch
             appliedEQGains = targetEQGains
             appliedVolume = targetVolume
+            appliedReverb = targetReverb
             pushAppliedSettings()
             return
         }
@@ -749,6 +802,7 @@ final class AudioEditorModel: ObservableObject {
         appliedTempo += (targetTempo - appliedTempo) * alpha
         appliedPitch += (targetPitch - appliedPitch) * alpha
         appliedVolume += (targetVolume - appliedVolume) * alpha
+        appliedReverb += (targetReverb - appliedReverb) * alpha
         let targets = targetEQGains
         for index in appliedEQGains.indices where index < targets.count {
             appliedEQGains[index] += (targets[index] - appliedEQGains[index]) * alpha
@@ -756,11 +810,13 @@ final class AudioEditorModel: ObservableObject {
         let settled = abs(targetTempo - appliedTempo) < 0.0005
             && abs(targetPitch - appliedPitch) < 0.005
             && abs(targetVolume - appliedVolume) < 0.0005
+            && abs(targetReverb - appliedReverb) < 0.0005
             && zip(targets, appliedEQGains).allSatisfy { abs($0 - $1) < 0.01 }
         if settled {
             appliedTempo = targetTempo
             appliedPitch = targetPitch
             appliedVolume = targetVolume
+            appliedReverb = targetReverb
             appliedEQGains = targets
             smoothingTimer?.invalidate()
             smoothingTimer = nil
@@ -776,6 +832,8 @@ final class AudioEditorModel: ObservableObject {
         }
         // Volume via globalGain; EQ-bypass raakt het volume niet.
         eq.globalGain = appliedVolume > 0.001 ? Float(20 * log10(appliedVolume)) : -96
+        // Reverb alleen actief als de sectie aanstaat en > 0.
+        reverb.wetDryMix = Float(min(1, max(0, appliedReverb)) * 100)
     }
 
     func applyPreset(_ gains: [Double]) {
@@ -797,6 +855,21 @@ final class AudioEditorModel: ObservableObject {
         statusMessage = "De equalizer staat weer vlak (alle banden op 0 dB)."
     }
 
+    func resetSlowedReverb() {
+        slowedEnabled = false
+        slowedFactor = 1.0
+        reverbAmount = 0
+        reverbSpace = "groot"
+        statusMessage = "Slowed & Reverb staat weer uit en op normaal."
+    }
+
+    func applySlowedPreset(factor: Double, reverb: Double, space: String) {
+        slowedEnabled = true
+        slowedFactor = factor
+        reverbAmount = reverb
+        reverbSpace = space
+    }
+
     func resetVolumeEffects() {
         volume = 1.0
         fadeIn = 0
@@ -816,6 +889,10 @@ final class AudioEditorModel: ObservableObject {
         fadeOut = 0
         normalize = true
         hearOriginal = false
+        slowedEnabled = false
+        slowedFactor = 1.0
+        reverbAmount = 0
+        reverbSpace = "groot"
         resetTrim()
         statusMessage = "Alle instellingen staan weer op normaal."
     }
@@ -1134,8 +1211,13 @@ final class AudioEditorModel: ObservableObject {
                 eqGains = EQBands.migrated(item.eqGains)
                 eqEnabled = item.eqEnabled
                 volume = item.volume
+                slowedFactor = item.slowedFactor ?? 1.0
+                reverbAmount = item.reverbAmount ?? 0
+                slowedEnabled = item.slowedFactor != nil || item.reverbAmount != nil
+                if let space = item.reverbSpace { reverbSpace = space }
             } else {
                 tempo = 1; pitchSemitones = 0; eqGains = EQBands.zeros; eqEnabled = true; volume = 1
+                slowedEnabled = false; slowedFactor = 1.0; reverbAmount = 0
             }
             hearOriginal = false
             metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
@@ -1255,7 +1337,8 @@ final class AudioEditorModel: ObservableObject {
 
     /// Duur na knippen én tempo-aanpassing.
     var editedDuration: Double {
-        tempo > 0 ? trimmedDuration / tempo : trimmedDuration
+        let speed = tempo * effectiveSlowed
+        return speed > 0 ? trimmedDuration / speed : trimmedDuration
     }
 
     /// Verwachte WAV-grootte: exact te berekenen (16-bit stereo PCM
@@ -1658,12 +1741,15 @@ final class AudioEditorModel: ObservableObject {
                 id: id, kind: .edited,
                 title: metadata.title, artist: metadata.artist, album: metadata.album,
                 fileName: fileName, coverFileName: coverFileName,
-                duration: settings.tempo > 0 ? trimmedDuration / settings.tempo : trimmedDuration,
+                duration: editedDuration,
                 createdAt: Date(), lastOpenedAt: Date(),
                 sourceItemID: currentSourceItemID,
                 tempo: settings.tempo, pitchSemitones: settings.pitchSemitones,
                 eqGains: settings.eqGains, eqEnabled: settings.eqEnabled, volume: settings.volume,
                 formatLabel: format.label,
+                slowedFactor: slowedEnabled && slowedFactor < 0.999 ? slowedFactor : nil,
+                reverbAmount: slowedEnabled && reverbAmount > 0.001 ? reverbAmount : nil,
+                reverbSpace: slowedEnabled ? reverbSpace : nil,
                 trimStart: isTrimmed ? trimStart : nil,
                 trimEnd: isTrimmed ? effectiveTrimEnd : nil
             )

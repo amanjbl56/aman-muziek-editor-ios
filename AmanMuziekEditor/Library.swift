@@ -37,6 +37,9 @@ struct LibraryItem: Codable, Identifiable, Sendable {
     /// dit op false; het bestand blijft dan in de Bibliotheek.
     var inPlayer: Bool = true
     /// Knippunten in het origineel (alleen bij een geknipte versie).
+    var slowedFactor: Double? = nil
+    var reverbAmount: Double? = nil
+    var reverbSpace: String? = nil
     var trimStart: Double? = nil
     var trimEnd: Double? = nil
 
@@ -59,6 +62,13 @@ struct LibraryItem: Codable, Identifiable, Sendable {
                 } else if eqGains.contains(where: { abs($0) > 0.001 }) {
                     result.append("EQ aangepast")
                 }
+            }
+            if let slowedFactor {
+                result.append(reverbAmount != nil
+                    ? "Slowed \(Int((slowedFactor * 100).rounded()))% + Reverb"
+                    : "Slowed \(Int((slowedFactor * 100).rounded()))%")
+            } else if reverbAmount != nil {
+                result.append("Reverb")
             }
             if let trimStart, let trimEnd {
                 result.append("Geknipt \(Self.timeText(trimStart))–\(Self.timeText(trimEnd))")
@@ -265,6 +275,9 @@ extension LibraryItem {
         volume = try container.decode(Double.self, forKey: .volume)
         formatLabel = try container.decode(String.self, forKey: .formatLabel)
         inPlayer = try container.decodeIfPresent(Bool.self, forKey: .inPlayer) ?? true
+        slowedFactor = try container.decodeIfPresent(Double.self, forKey: .slowedFactor)
+        reverbAmount = try container.decodeIfPresent(Double.self, forKey: .reverbAmount)
+        reverbSpace = try container.decodeIfPresent(String.self, forKey: .reverbSpace)
         trimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart)
         trimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd)
     }
