@@ -20,6 +20,17 @@ Volledig Nederlandstalige SwiftUI-app, donker thema.
 - **Equalizer** met 5 banden (60 Hz, 230 Hz, 910 Hz, 3,6 kHz, 14 kHz),
   elk −12 tot +12 dB, plus presets Normaal, Bas+, Helder, Stem en Dans.
 - **Volume** 0%–150% en een reset-knop voor alle instellingen.
+- **Bibliotheek met twee mappen**: Origineel (nummers zoals ze waren) en
+  Bewerkt (elke bewaarde versie apart, met labels zoals "Tempo 150%",
+  "Pitch +4", "EQ Bas+", formaat, duur en datum). Per item: afspelen,
+  opnieuw bewerken met de bewaarde instellingen, delen, titel aanpassen
+  en verwijderen. Zoeken op titel/artiest/album.
+- **Recent**: recent geopende muziek, met "Wis recente muziek" (wist
+  alleen de lijst, geen bewaarde versies). Mappen kunnen ook in hun
+  geheel worden leeggemaakt, altijd met bevestiging.
+- **A/B-vergelijking** (origineel vs. bewerkt tijdens het luisteren),
+  **fade-in/fade-out** bij export en de app onthoudt je laatste
+  instellingen.
 - **Export** met exact dezelfde audioketen (offline rendering):
   - WAV, 16-bit PCM stereo
   - MP3 via de meegeleverde LAME-encoder (LGPL), keuze 128/192/320 kbps
@@ -58,6 +69,8 @@ AmanMuziekEditor/
   AudioImporter.swift         Import/conversie van audio en video
   PhotoVideoPicker.swift      Video/hoesfoto kiezen uit Foto's
   MetadataWriter.swift        ID3-tags (MP3) en INFO-chunk (WAV)
+  Library.swift               Bibliotheek: Origineel/Bewerkt/Recent
+  LibraryView.swift           Bibliotheek-interface
   Info.plist                  App-instellingen
   Assets.xcassets/            App-icoon (1024×1024)
 project.yml                   XcodeGen-projectdefinitie

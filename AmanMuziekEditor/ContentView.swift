@@ -48,6 +48,7 @@ struct ContentView: View {
                     } else {
                         emptyCard
                     }
+                    LibraryCard(model: model)
                     Text("Aman Muziek Editor · versie 2.0")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -236,6 +237,13 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
+                .font(.subheadline)
+            Text(model.hearOriginal
+                 ? "Je hoort nu het origineel, zonder bewerking."
+                 : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -346,6 +354,20 @@ struct ContentView: View {
             Divider()
             Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                 .font(.subheadline)
+            sliderRow(
+                label: "Fade-in",
+                valueText: "\(String(format: "%.1f", model.fadeIn).replacingOccurrences(of: ".", with: ",")) s",
+                value: $model.fadeIn,
+                range: 0...10,
+                step: 0.5
+            )
+            sliderRow(
+                label: "Fade-out",
+                valueText: "\(String(format: "%.1f", model.fadeOut).replacingOccurrences(of: ".", with: ",")) s",
+                value: $model.fadeOut,
+                range: 0...10,
+                step: 0.5
+            )
             VStack(alignment: .leading, spacing: 6) {
                 Text("MP3-kwaliteit")
                     .font(.subheadline)

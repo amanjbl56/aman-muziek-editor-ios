@@ -1,0 +1,173 @@
+import Foundation
+
+/// Eén item in de bibliotheek: een origineel nummer of een bewaarde
+/// bewerkte versie. Bestanden staan in Documents/Library/Originals of
+/// Documents/Library/Edited, hoesfoto's in Documents/Library/Covers,
+/// en deze lijst zelf in Documents/Library/library.json.
+struct LibraryItem: Codable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case original
+        case edited
+    }
+
+    var id: UUID
+    var kind: Kind
+    var title: String
+    var artist: String
+    var album: String
+    /// Bestandsnaam binnen de map van dit item (Originals/Edited).
+    var fileName: String
+    /// Bestandsnaam van de hoesfoto in Covers, als die er is.
+    var coverFileName: String?
+    var duration: Double
+    var createdAt: Date
+    /// Laatst geopend; nil = niet in Recent.
+    var lastOpenedAt: Date?
+    /// Bij een bewerkte versie: het origineel waar hij uit komt.
+    var sourceItemID: UUID?
+    /// De bewerking (alleen zinvol bij .edited).
+    var tempo: Double
+    var pitchSemitones: Double
+    var eqGains: [Double]
+    var volume: Double
+    var formatLabel: String
+
+    /// Labels die de bewerking zichtbaar maken, bijv. "Tempo 150%".
+    var badges: [String] {
+        var result: [String] = []
+        if kind == .edited {
+            if abs(tempo - 1.0) > 0.001 {
+                result.append("Tempo \(Int((tempo * 100).rounded()))%")
+            }
+            if abs(pitchSemitones) > 0.001 {
+                let value = String(format: "%.1f", pitchSemitones)
+                    .replacingOccurrences(of: ".", with: ",")
+                    .replacingOccurrences(of: ",0", with: "")
+                result.append("Pitch \(pitchSemitones > 0 ? "+" : "")\(value)")
+            }
+            if let preset = EQPresets.name(for: eqGains) {
+                if preset != "Normaal" { result.append("EQ \(preset)") }
+            } else if eqGains.contains(where: { abs($0) > 0.001 }) {
+                result.append("EQ aangepast")
+            }
+            if abs(volume - 1.0) > 0.001 {
+                result.append("Volume \(Int((volume * 100).rounded()))%")
+            }
+            if !formatLabel.isEmpty {
+                result.append(formatLabel)
+            }
+            if result.isEmpty {
+                result.append("Bewerkt")
+            }
+        }
+        return result
+    }
+}
+
+enum EQPresets {
+    static let all: [(name: String, gains: [Double])] = [
+        ("Normaal", [0, 0, 0, 0, 0]),
+        ("Bas+", [7, 5, 1, 0, 0]),
+        ("Helder", [0, 0, 1, 4, 6]),
+        ("Stem", [-2, 0, 5, 4, 1]),
+        ("Dans", [6, 3, 0, 3, 5])
+    ]
+
+    static func name(for gains: [Double]) -> String? {
+        all.first { preset in
+            preset.gains.count == gains.count
+                && zip(preset.gains, gains).allSatisfy { abs($0 - $1) < 0.001 }
+        }?.name
+    }
+}
+
+/// Opslag van de bibliotheek op schijf.
+enum LibraryStore {
+    static func documents() throws -> URL {
+        try FileManager.default.url(
+            for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+    }
+
+    static func libraryDir() throws -> URL {
+        let dir = try documents().appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func folder(for kind: LibraryItem.Kind) throws -> URL {
+        let name = kind == .original ? "Originals" : "Edited"
+        let dir = try libraryDir().appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func coversDir() throws -> URL {
+        let dir = try libraryDir().appendingPathComponent("Covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func fileURL(for item: LibraryItem) -> URL? {
+        guard let dir = try? folder(for: item.kind) else { return nil }
+        return dir.appendingPathComponent(item.fileName)
+    }
+
+    static func coverURL(for item: LibraryItem) -> URL? {
+        guard let coverFileName = item.coverFileName,
+              let dir = try? coversDir() else { return nil }
+        return dir.appendingPathComponent(coverFileName)
+    }
+
+    static func loadItems() -> [LibraryItem] {
+        guard let dir = try? libraryDir() else { return [] }
+        let url = dir.appendingPathComponent("library.json")
+        guard let data = try? Data(contentsOf: url),
+              let items = try? JSONDecoder().decode([LibraryItem].self, from: data)
+        else { return [] }
+        // Items waarvan het bestand verdwenen is, niet meer tonen.
+        return items.filter { item in
+            guard let fileURL = fileURL(for: item) else { return false }
+            return FileManager.default.fileExists(atPath: fileURL.path)
+        }
+    }
+
+    static func saveItems(_ items: [LibraryItem]) {
+        guard let dir = try? libraryDir(),
+              let data = try? JSONEncoder().encode(items) else { return }
+        try? data.write(to: dir.appendingPathComponent("library.json"), options: .atomic)
+    }
+
+    /// Verwijder bestand + hoesfoto van een item.
+    static func deleteFiles(for item: LibraryItem) {
+        if let fileURL = fileURL(for: item) {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        if let coverURL = coverURL(for: item) {
+            try? FileManager.default.removeItem(at: coverURL)
+        }
+    }
+
+    /// Bewaar hoesfoto-data en geef de bestandsnaam terug.
+    static func saveCover(_ data: Data, itemID: UUID) -> String? {
+        guard let dir = try? coversDir() else { return nil }
+        let name = "\(itemID.uuidString).jpg"
+        do {
+            try data.write(to: dir.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    /// Unieke bestandsnaam in een map, bijv. "Titel.mp3", "Titel (2).mp3".
+    static func uniqueFileName(base: String, ext: String, in dir: URL) -> String {
+        var candidate = "\(base).\(ext)"
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dir.appendingPathComponent(candidate).path) {
+            candidate = "\(base) (\(counter)).\(ext)"
+            counter += 1
+        }
+        return candidate
+    }
+}

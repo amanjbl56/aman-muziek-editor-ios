@@ -1,0 +1,263 @@
+import SwiftUI
+import UIKit
+
+/// Bibliotheek met twee mappen (Origineel en Bewerkt) en een
+/// Recent-lijst. Bewerkte versies tonen badges zoals "Tempo 150%",
+/// zodat elke versie apart herkenbaar is en het origineel apart
+/// blijft zoals het was.
+struct LibraryCard: View {
+    @ObservedObject var model: AudioEditorModel
+
+    enum Tab: String, CaseIterable {
+        case original = "Origineel"
+        case edited = "Bewerkt"
+        case recent = "Recent"
+    }
+
+    @State private var tab: Tab = .edited
+    @State private var searchText = ""
+    @State private var itemToDelete: LibraryItem?
+    @State private var itemToRename: LibraryItem?
+    @State private var renameText = ""
+    @State private var confirmClearFolder = false
+    @State private var confirmClearRecent = false
+
+    private var visibleItems: [LibraryItem] {
+        let items: [LibraryItem]
+        switch tab {
+        case .original: items = model.originalItems
+        case .edited: items = model.editedItems
+        case .recent: items = model.recentItems
+        }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return items }
+        return items.filter {
+            $0.title.lowercased().contains(query)
+                || $0.artist.lowercased().contains(query)
+                || $0.album.lowercased().contains(query)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Bibliotheek", systemImage: "folder.fill")
+                .font(.headline)
+
+            Picker("Map", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            TextField("Zoek op titel, artiest of album", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+
+            if visibleItems.isEmpty {
+                Text(emptyText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(visibleItems) { item in
+                    row(for: item)
+                    if item.id != visibleItems.last?.id {
+                        Divider()
+                    }
+                }
+            }
+
+            if tab == .recent {
+                Button(role: .destructive) {
+                    confirmClearRecent = true
+                } label: {
+                    Label("Wis recente muziek", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.recentItems.isEmpty)
+            } else {
+                Button(role: .destructive) {
+                    confirmClearFolder = true
+                } label: {
+                    Label("Map \(tab.rawValue) leegmaken", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .disabled(visibleItems.isEmpty && searchText.isEmpty)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .confirmationDialog(
+            "“\(itemToDelete?.title ?? "")” verwijderen?",
+            isPresented: Binding(
+                get: { itemToDelete != nil },
+                set: { if !$0 { itemToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Verwijder", role: .destructive) {
+                if let itemToDelete { model.deleteLibraryItem(itemToDelete) }
+                itemToDelete = nil
+            }
+            Button("Annuleer", role: .cancel) { itemToDelete = nil }
+        } message: {
+            Text("Het bestand en de hoesfoto worden uit de app verwijderd. Dit kan niet ongedaan worden gemaakt.")
+        }
+        .confirmationDialog(
+            "Map \(tab.rawValue) leegmaken?",
+            isPresented: $confirmClearFolder,
+            titleVisibility: .visible
+        ) {
+            Button("Maak leeg", role: .destructive) {
+                model.clearFolder(tab == .original ? .original : .edited)
+            }
+            Button("Annuleer", role: .cancel) {}
+        } message: {
+            Text(tab == .original
+                 ? "Alle originele nummers in deze map worden verwijderd, inclusief hun bestanden. Bewerkte versies blijven staan."
+                 : "Alle bewaarde bewerkte versies in deze map worden verwijderd, inclusief hun bestanden. De originelen blijven staan.")
+        }
+        .confirmationDialog(
+            "Recente muziek wissen?",
+            isPresented: $confirmClearRecent,
+            titleVisibility: .visible
+        ) {
+            Button("Wis recente lijst", role: .destructive) {
+                model.clearRecent()
+            }
+            Button("Annuleer", role: .cancel) {}
+        } message: {
+            Text("Alleen de recente lijst wordt gewist. Je muziek in de mappen Origineel en Bewerkt blijft gewoon staan.")
+        }
+        .alert("Titel aanpassen", isPresented: Binding(
+            get: { itemToRename != nil },
+            set: { if !$0 { itemToRename = nil } }
+        )) {
+            TextField("Titel", text: $renameText)
+            Button("Bewaar") {
+                if let itemToRename {
+                    model.renameLibraryItem(itemToRename, newTitle: renameText)
+                }
+                itemToRename = nil
+            }
+            Button("Annuleer", role: .cancel) { itemToRename = nil }
+        }
+    }
+
+    private var emptyText: String {
+        if !searchText.isEmpty {
+            return "Niets gevonden voor “\(searchText)”."
+        }
+        switch tab {
+        case .original:
+            return "Nog geen originelen. Kies muziek uit Bestanden of een video uit Foto's; het origineel komt hier te staan zoals het was."
+        case .edited:
+            return "Nog geen bewerkte versies. Bewerk een nummer en exporteer het als WAV of MP3; elke versie komt hier apart te staan, met labels zoals Tempo 150%."
+        case .recent:
+            return "Nog geen recente muziek. Nummers die je opent of bewerkt, verschijnen hier."
+        }
+    }
+
+    private func row(for item: LibraryItem) -> some View {
+        HStack(spacing: 12) {
+            coverThumb(for: item)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if !item.artist.isEmpty {
+                    Text(item.artist)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    ForEach(item.badges, id: \.self) { badge in
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.purple.opacity(0.25), in: Capsule())
+                    }
+                    Text("\(timeString(item.duration)) · \(dateString(item.createdAt))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Menu {
+                Button {
+                    model.playLibraryItem(item)
+                } label: {
+                    Label("Afspelen", systemImage: "play.fill")
+                }
+                Button {
+                    model.editLibraryItem(item)
+                } label: {
+                    Label("Opnieuw bewerken", systemImage: "slider.horizontal.3")
+                }
+                if let url = LibraryStore.fileURL(for: item) {
+                    ShareLink(item: url) {
+                        Label("Deel / bewaar", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Button {
+                    renameText = item.title
+                    itemToRename = item
+                } label: {
+                    Label("Titel aanpassen", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    itemToDelete = item
+                } label: {
+                    Label("Verwijderen", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.editLibraryItem(item)
+        }
+    }
+
+    @ViewBuilder
+    private func coverThumb(for item: LibraryItem) -> some View {
+        if let coverURL = LibraryStore.coverURL(for: item),
+           let data = try? Data(contentsOf: coverURL),
+           let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(.tertiarySystemBackground))
+                .frame(width: 48, height: 48)
+                .overlay {
+                    Image(systemName: item.kind == .edited ? "wand.and.stars" : "music.note")
+                        .foregroundStyle(.secondary)
+                }
+        }
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        return "\(total / 60):\(String(format: "%02d", total % 60))"
+    }
+
+    private func dateString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "nl_NL")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+}

@@ -11,6 +11,8 @@ struct ExportSettings: Sendable {
     var volume: Double         // 0 ... 1,5
     var normalize: Bool
     var mp3Bitrate: Int        // 128 / 192 / 320
+    var fadeIn: Double         // seconden
+    var fadeOut: Double        // seconden
 }
 
 enum ExportFormat: Sendable {
@@ -48,12 +50,21 @@ final class AudioEditorModel: ObservableObject {
     @Published private(set) var isPlaying: Bool = false
 
     // Bewerking
-    @Published var tempo: Double = 1.0 { didSet { applySettings() } }
-    @Published var pitchSemitones: Double = 0 { didSet { applySettings() } }
-    @Published var eqGains: [Double] = [0, 0, 0, 0, 0] { didSet { applySettings() } }
-    @Published var volume: Double = 1.0 { didSet { applySettings() } }
-    @Published var normalize: Bool = true
-    @Published var mp3Bitrate: Int = 320
+    @Published var tempo: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
+    @Published var pitchSemitones: Double = 0 { didSet { applySettings(); saveLastSettings() } }
+    @Published var eqGains: [Double] = [0, 0, 0, 0, 0] { didSet { applySettings(); saveLastSettings() } }
+    @Published var volume: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
+    @Published var normalize: Bool = true { didSet { saveLastSettings() } }
+    @Published var mp3Bitrate: Int = 320 { didSet { saveLastSettings() } }
+    @Published var fadeIn: Double = 0 { didSet { saveLastSettings() } }
+    @Published var fadeOut: Double = 0 { didSet { saveLastSettings() } }
+    /// A/B-vergelijking: true = origineel horen, zonder bewerking.
+    @Published var hearOriginal: Bool = false { didSet { applySettings() } }
+
+    // Bibliotheek (Origineel / Bewerkt / Recent)
+    @Published private(set) var libraryItems: [LibraryItem] = []
+    private(set) var currentItemID: UUID?
+    private(set) var currentSourceItemID: UUID?
 
     // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
     @Published var metaTitle: String = ""
@@ -90,8 +101,41 @@ final class AudioEditorModel: ObservableObject {
             band.gain = 0
             band.bypass = false
         }
+        libraryItems = LibraryStore.loadItems()
+        loadLastSettings()
         applySettings()
         restoreLastImport()
+    }
+
+    // MARK: - Laatste instellingen onthouden
+
+    private func saveLastSettings() {
+        let defaults = UserDefaults.standard
+        defaults.set(tempo, forKey: "laatsteTempo")
+        defaults.set(pitchSemitones, forKey: "laatstePitch")
+        defaults.set(eqGains, forKey: "laatsteEQ")
+        defaults.set(volume, forKey: "laatsteVolume")
+        defaults.set(normalize, forKey: "laatsteNormaliseren")
+        defaults.set(mp3Bitrate, forKey: "laatsteBitrate")
+        defaults.set(fadeIn, forKey: "laatsteFadeIn")
+        defaults.set(fadeOut, forKey: "laatsteFadeOut")
+    }
+
+    private func loadLastSettings() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "laatsteTempo") != nil {
+            tempo = defaults.double(forKey: "laatsteTempo")
+            pitchSemitones = defaults.double(forKey: "laatstePitch")
+            if let eq = defaults.array(forKey: "laatsteEQ") as? [Double], eq.count == 5 {
+                eqGains = eq
+            }
+            volume = defaults.double(forKey: "laatsteVolume")
+            normalize = defaults.bool(forKey: "laatsteNormaliseren")
+            let bitrate = defaults.integer(forKey: "laatsteBitrate")
+            if [128, 192, 320].contains(bitrate) { mp3Bitrate = bitrate }
+            fadeIn = defaults.double(forKey: "laatsteFadeIn")
+            fadeOut = defaults.double(forKey: "laatsteFadeOut")
+        }
     }
 
     var hasFile: Bool { fileURL != nil }
@@ -103,7 +147,9 @@ final class AudioEditorModel: ObservableObject {
             eqGains: eqGains,
             volume: volume,
             normalize: normalize,
-            mp3Bitrate: mp3Bitrate
+            mp3Bitrate: mp3Bitrate,
+            fadeIn: fadeIn,
+            fadeOut: fadeOut
         )
     }
 
@@ -128,7 +174,6 @@ final class AudioEditorModel: ObservableObject {
         guard !isImporting, !isExporting else { return }
         isImporting = true
         statusMessage = "Muziek laden…"
-        let previousURL = fileURL
 
         Task {
             do {
@@ -145,14 +190,22 @@ final class AudioEditorModel: ObservableObject {
                     return (url, metadata)
                 }.value
 
-                try load(url: normalizedURL, displayName: displayName)
+                // Bewaar als origineel in de bibliotheek (map Origineel).
+                let item = try storeOriginal(normalizedURL: normalizedURL,
+                                             displayName: displayName,
+                                             imported: imported)
+                try load(url: LibraryStore.fileURL(for: item) ?? normalizedURL,
+                         displayName: displayName)
+                currentItemID = item.id
+                currentSourceItemID = item.id
                 applyImportedMetadata(imported, displayName: displayName)
-                UserDefaults.standard.set(normalizedURL.lastPathComponent, forKey: "laatsteImport")
-                UserDefaults.standard.set(displayName, forKey: "laatsteImportNaam")
-                if let previousURL, previousURL != normalizedURL {
-                    try? FileManager.default.removeItem(at: previousURL)
+                if let index = libraryItems.firstIndex(where: { $0.id == item.id }) {
+                    libraryItems[index].duration = duration
+                    persistLibrary()
                 }
-                statusMessage = "“\(fileName)” is geladen. Pas tempo, pitch en equalizer aan en exporteer daarna."
+                markOpened(item.id)
+                UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
+                statusMessage = "“\(fileName)” is geladen en staat in de map Origineel. Pas tempo, pitch en equalizer aan en bewaar daarna je versie."
             } catch {
                 errorMessage = error.localizedDescription
                 statusMessage = nil
@@ -178,6 +231,24 @@ final class AudioEditorModel: ObservableObject {
     }
 
     private func restoreLastImport() {
+        if let idString = UserDefaults.standard.string(forKey: "huidigItem"),
+           let id = UUID(uuidString: idString),
+           let item = libraryItems.first(where: { $0.id == id }),
+           let url = LibraryStore.fileURL(for: item) {
+            try? load(url: url, displayName: item.title)
+            if hasFile {
+                currentItemID = item.id
+                currentSourceItemID = item.kind == .original ? item.id : item.sourceItemID
+                metaTitle = item.title
+                metaArtist = item.artist
+                metaAlbum = item.album
+                if let coverURL = LibraryStore.coverURL(for: item) {
+                    coverJPEGData = try? Data(contentsOf: coverURL)
+                }
+            }
+            return
+        }
+        // Oude v1-import als terugval.
         guard let name = UserDefaults.standard.string(forKey: "laatsteImport") else { return }
         guard let documents = try? FileManager.default.url(
             for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: false
@@ -345,6 +416,13 @@ final class AudioEditorModel: ObservableObject {
     // MARK: - Instellingen
 
     private func applySettings() {
+        if hearOriginal {
+            timePitch.rate = 1
+            timePitch.pitch = 0
+            for band in eq.bands { band.gain = 0 }
+            eq.globalGain = 0
+            return
+        }
         timePitch.rate = Float(tempo)
         timePitch.pitch = Float(pitchSemitones * 100)
         for (index, band) in eq.bands.enumerated() where index < eqGains.count {
@@ -363,6 +441,187 @@ final class AudioEditorModel: ObservableObject {
         eqGains = [0, 0, 0, 0, 0]
         volume = 1.0
         statusMessage = "Alle instellingen staan weer op normaal."
+    }
+
+
+    // MARK: - Bibliotheek (Origineel / Bewerkt / Recent)
+
+    var originalItems: [LibraryItem] {
+        libraryItems.filter { $0.kind == .original }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var editedItems: [LibraryItem] {
+        libraryItems.filter { $0.kind == .edited }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var recentItems: [LibraryItem] {
+        libraryItems.filter { $0.lastOpenedAt != nil }
+            .sorted { ($0.lastOpenedAt ?? .distantPast) > ($1.lastOpenedAt ?? .distantPast) }
+    }
+
+    private func persistLibrary() {
+        LibraryStore.saveItems(libraryItems)
+    }
+
+    private func markOpened(_ id: UUID) {
+        if let index = libraryItems.firstIndex(where: { $0.id == id }) {
+            libraryItems[index].lastOpenedAt = Date()
+            persistLibrary()
+        }
+    }
+
+    /// Verplaats de genormaliseerde import naar map Origineel en maak
+    /// er een bibliotheekitem van.
+    private func storeOriginal(normalizedURL: URL, displayName: String,
+                               imported: ImportedMetadata) throws -> LibraryItem {
+        let id = UUID()
+        let dir = try LibraryStore.folder(for: .original)
+        let base = AudioExporter.sanitizedFileName(
+            (displayName as NSString).deletingPathExtension
+        )
+        let fileName = LibraryStore.uniqueFileName(base: base, ext: "wav", in: dir)
+        let destination = dir.appendingPathComponent(fileName)
+        try FileManager.default.moveItem(at: normalizedURL, to: destination)
+
+        var coverFileName: String?
+        if let artwork = imported.artworkData, let image = UIImage(data: artwork),
+           let jpeg = CoverPhotoPicker.jpegData(from: image) {
+            coverFileName = LibraryStore.saveCover(jpeg, itemID: id)
+        }
+
+        let title = imported.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = LibraryItem(
+            id: id, kind: .original,
+            title: (title?.isEmpty == false) ? title! : (displayName as NSString).deletingPathExtension,
+            artist: imported.artist ?? "", album: imported.album ?? "",
+            fileName: fileName, coverFileName: coverFileName,
+            duration: 0, createdAt: Date(), lastOpenedAt: Date(),
+            sourceItemID: nil, tempo: 1, pitchSemitones: 0,
+            eqGains: [0, 0, 0, 0, 0], volume: 1, formatLabel: ""
+        )
+        libraryItems.append(item)
+        persistLibrary()
+        return item
+    }
+
+    /// Open een item om af te spelen zoals het is (geen extra bewerking).
+    func playLibraryItem(_ item: LibraryItem) {
+        guard let url = LibraryStore.fileURL(for: item) else { return }
+        do {
+            try load(url: url, displayName: item.title)
+            currentItemID = item.id
+            currentSourceItemID = item.kind == .original ? item.id : item.sourceItemID
+            tempo = 1; pitchSemitones = 0; eqGains = [0, 0, 0, 0, 0]; volume = 1
+            hearOriginal = false
+            metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
+            coverJPEGData = LibraryStore.coverURL(for: item).flatMap { try? Data(contentsOf: $0) }
+            markOpened(item.id)
+            UserDefaults.standard.set(item.id.uuidString, forKey: "huidigItem")
+            play()
+        } catch {
+            errorMessage = "Dit nummer kon niet worden geopend.\n\n(\(error.localizedDescription))"
+        }
+    }
+
+    /// Open een item om opnieuw te bewerken: bij een bewerkte versie
+    /// wordt het origineel geladen met de bewaarde instellingen,
+    /// zodat de bewerking niet dubbel wordt toegepast.
+    func editLibraryItem(_ item: LibraryItem) {
+        let sourceItem = item.kind == .edited
+            ? libraryItems.first(where: { $0.id == item.sourceItemID })
+            : item
+        guard let loadItem = sourceItem ?? (item.kind == .original ? item : nil),
+              let url = LibraryStore.fileURL(for: loadItem) else {
+            // Origineel is weg: bewerk dan de bewaarde versie zelf, neutraal.
+            playLibraryItem(item)
+            pause()
+            statusMessage = "Het origineel van deze versie is verwijderd; je bewerkt nu de bewaarde versie zelf."
+            return
+        }
+        do {
+            try load(url: url, displayName: loadItem.title)
+            currentItemID = loadItem.id
+            currentSourceItemID = loadItem.id
+            if item.kind == .edited {
+                tempo = item.tempo
+                pitchSemitones = item.pitchSemitones
+                eqGains = item.eqGains.count == 5 ? item.eqGains : [0, 0, 0, 0, 0]
+                volume = item.volume
+            } else {
+                tempo = 1; pitchSemitones = 0; eqGains = [0, 0, 0, 0, 0]; volume = 1
+            }
+            hearOriginal = false
+            metaTitle = item.title; metaArtist = item.artist; metaAlbum = item.album
+            coverJPEGData = LibraryStore.coverURL(for: item).flatMap { try? Data(contentsOf: $0) }
+            markOpened(item.id)
+            UserDefaults.standard.set(loadItem.id.uuidString, forKey: "huidigItem")
+            statusMessage = "“\(item.title)” staat klaar om te bewerken."
+        } catch {
+            errorMessage = "Dit nummer kon niet worden geopend.\n\n(\(error.localizedDescription))"
+        }
+    }
+
+    func renameLibraryItem(_ item: LibraryItem, newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = libraryItems.firstIndex(where: { $0.id == item.id }) else { return }
+        libraryItems[index].title = trimmed
+        persistLibrary()
+        if currentItemID == item.id {
+            metaTitle = trimmed
+            fileName = trimmed
+        }
+    }
+
+    /// Verwijder één item inclusief bestand en hoesfoto.
+    func deleteLibraryItem(_ item: LibraryItem) {
+        LibraryStore.deleteFiles(for: item)
+        libraryItems.removeAll { $0.id == item.id }
+        persistLibrary()
+        if currentItemID == item.id || currentSourceItemID == item.id {
+            clearEditor()
+        }
+        statusMessage = "“\(item.title)” is verwijderd."
+    }
+
+    /// Maak een hele map leeg (met bevestiging in de UI).
+    func clearFolder(_ kind: LibraryItem.Kind) {
+        let doomed = libraryItems.filter { $0.kind == kind }
+        for item in doomed { LibraryStore.deleteFiles(for: item) }
+        libraryItems.removeAll { $0.kind == kind }
+        persistLibrary()
+        if let currentItemID,
+           doomed.contains(where: { $0.id == currentItemID || $0.id == currentSourceItemID }) {
+            clearEditor()
+        }
+        statusMessage = kind == .original
+            ? "De map Origineel is leeggemaakt."
+            : "De map Bewerkt is leeggemaakt."
+    }
+
+    /// Wis alleen de recente lijst; bewaarde versies blijven staan.
+    func clearRecent() {
+        for index in libraryItems.indices {
+            libraryItems[index].lastOpenedAt = nil
+        }
+        persistLibrary()
+        statusMessage = "De recente lijst is gewist. Je muziek in Origineel en Bewerkt blijft staan."
+    }
+
+    private func clearEditor() {
+        stopPlayback()
+        engine.stop()
+        audioFile = nil
+        fileURL = nil
+        fileName = ""
+        duration = 0
+        currentTime = 0
+        exportedURL = nil
+        currentItemID = nil
+        currentSourceItemID = nil
+        UserDefaults.standard.removeObject(forKey: "huidigItem")
     }
 
     // MARK: - Exporteren
@@ -397,13 +656,52 @@ final class AudioEditorModel: ObservableObject {
                         metadata: metadata
                     )
                 }.value
-                exportedURL = url
-                statusMessage = "Klaar: \(url.lastPathComponent). Tik op “Deel / bewaar” om het bestand in Bestanden te zetten of te delen."
+                let storedURL = storeEditedVersion(exportedURL: url, format: format,
+                                                   metadata: metadata, settings: settings)
+                exportedURL = storedURL
+                statusMessage = "Klaar: \(storedURL.lastPathComponent) staat in de map Bewerkt. Tik op “Deel / bewaar” om het ook in Bestanden te zetten of te delen."
             } catch {
                 errorMessage = "Exporteren als \(format.label) is mislukt.\n\n(\(error.localizedDescription))"
                 statusMessage = nil
             }
             isExporting = false
+        }
+    }
+
+    /// Zet de export in de map Bewerkt als apart item met badges.
+    private func storeEditedVersion(exportedURL: URL, format: ExportFormat,
+                                    metadata: ExportMetadata,
+                                    settings: ExportSettings) -> URL {
+        do {
+            let id = UUID()
+            let dir = try LibraryStore.folder(for: .edited)
+            let base = AudioExporter.sanitizedFileName(metadata.title)
+            let fileName = LibraryStore.uniqueFileName(
+                base: base, ext: format.fileExtension, in: dir
+            )
+            let destination = dir.appendingPathComponent(fileName)
+            try FileManager.default.moveItem(at: exportedURL, to: destination)
+
+            var coverFileName: String?
+            if let cover = metadata.coverJPEGData {
+                coverFileName = LibraryStore.saveCover(cover, itemID: id)
+            }
+            let item = LibraryItem(
+                id: id, kind: .edited,
+                title: metadata.title, artist: metadata.artist, album: metadata.album,
+                fileName: fileName, coverFileName: coverFileName,
+                duration: settings.tempo > 0 ? duration / settings.tempo : duration,
+                createdAt: Date(), lastOpenedAt: Date(),
+                sourceItemID: currentSourceItemID,
+                tempo: settings.tempo, pitchSemitones: settings.pitchSemitones,
+                eqGains: settings.eqGains, volume: settings.volume,
+                formatLabel: format.label
+            )
+            libraryItems.append(item)
+            persistLibrary()
+            return destination
+        } catch {
+            return exportedURL
         }
     }
 }

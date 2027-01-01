@@ -44,7 +44,7 @@ enum AudioExporter {
 
         switch format {
         case .wav:
-            try writeWAV(tempURL: tempURL, outputURL: outputURL, normalize: settings.normalize)
+            try writeWAV(tempURL: tempURL, outputURL: outputURL, normalize: settings.normalize, fadeIn: settings.fadeIn, fadeOut: settings.fadeOut)
             // Titel/artiest/album in een LIST/INFO-chunk. Een hoesfoto
             // kan niet standaard in WAV; die werkt volledig bij MP3.
             try MetadataWriter.appendWAVInfo(metadata: metadata, wavURL: outputURL)
@@ -53,7 +53,8 @@ enum AudioExporter {
                 .appendingPathComponent("mp3-\(UUID().uuidString).mp3")
             defer { try? FileManager.default.removeItem(at: encodedURL) }
             try writeMP3(tempURL: tempURL, outputURL: encodedURL,
-                         bitrate: settings.mp3Bitrate, normalize: settings.normalize)
+                         bitrate: settings.mp3Bitrate, normalize: settings.normalize,
+                         fadeIn: settings.fadeIn, fadeOut: settings.fadeOut)
             // ID3v2-tag met titel/artiest/album/hoesfoto ervóór zetten.
             try MetadataWriter.prependID3(metadata: metadata, mp3URL: encodedURL, outputURL: outputURL)
         }
@@ -192,7 +193,7 @@ enum AudioExporter {
 
     // MARK: - Stap 2a: WAV schrijven
 
-    private static func writeWAV(tempURL: URL, outputURL: URL, normalize: Bool) throws {
+    private static func writeWAV(tempURL: URL, outputURL: URL, normalize: Bool, fadeIn: Double, fadeOut: Double) throws {
         let tempFile = try AVAudioFile(forReading: tempURL)
         let sampleRate = tempFile.processingFormat.sampleRate
         let gain = try normalizationGain(tempFile: tempFile, normalize: normalize)
@@ -212,7 +213,8 @@ enum AudioExporter {
             interleaved: true
         )
 
-        try processChunks(tempFile: tempFile) { left, right, frameCount in
+        let totalFrames = tempFile.length
+        try processChunks(tempFile: tempFile) { left, right, frameCount, startFrame in
             guard let outBuffer = AVAudioPCMBuffer(
                 pcmFormat: outputFile.processingFormat,
                 frameCapacity: AVAudioFrameCount(frameCount)
@@ -222,8 +224,10 @@ enum AudioExporter {
             outBuffer.frameLength = AVAudioFrameCount(frameCount)
             let samples = channels[0]
             for i in 0..<frameCount {
-                samples[i * 2] = int16Sample(left[i] * gain)
-                samples[i * 2 + 1] = int16Sample(right[i] * gain)
+                let fade = fadeGain(frame: startFrame + Int64(i), totalFrames: totalFrames,
+                                    sampleRate: sampleRate, fadeIn: fadeIn, fadeOut: fadeOut)
+                samples[i * 2] = int16Sample(left[i] * gain * fade)
+                samples[i * 2 + 1] = int16Sample(right[i] * gain * fade)
             }
             try outputFile.write(from: outBuffer)
         }
@@ -231,7 +235,7 @@ enum AudioExporter {
 
     // MARK: - Stap 2b: MP3 schrijven (LAME)
 
-    private static func writeMP3(tempURL: URL, outputURL: URL, bitrate: Int, normalize: Bool) throws {
+    private static func writeMP3(tempURL: URL, outputURL: URL, bitrate: Int, normalize: Bool, fadeIn: Double, fadeOut: Double) throws {
         let tempFile = try AVAudioFile(forReading: tempURL)
         let sampleRate = Int32(tempFile.processingFormat.sampleRate)
         let gain = try normalizationGain(tempFile: tempFile, normalize: normalize)
@@ -253,11 +257,15 @@ enum AudioExporter {
         let handle = try FileHandle(forWritingTo: outputURL)
         defer { try? handle.close() }
 
-        try processChunks(tempFile: tempFile) { left, right, frameCount in
+        let totalFrames = tempFile.length
+        let rate = tempFile.processingFormat.sampleRate
+        try processChunks(tempFile: tempFile) { left, right, frameCount, startFrame in
             var interleaved = [Int16](repeating: 0, count: frameCount * 2)
             for i in 0..<frameCount {
-                interleaved[i * 2] = int16Sample(left[i] * gain)
-                interleaved[i * 2 + 1] = int16Sample(right[i] * gain)
+                let fade = fadeGain(frame: startFrame + Int64(i), totalFrames: totalFrames,
+                                    sampleRate: rate, fadeIn: fadeIn, fadeOut: fadeOut)
+                interleaved[i * 2] = int16Sample(left[i] * gain * fade)
+                interleaved[i * 2 + 1] = int16Sample(right[i] * gain * fade)
             }
             let mp3Capacity = Int(1.25 * Double(frameCount)) + 7200
             var mp3Buffer = [UInt8](repeating: 0, count: mp3Capacity)
@@ -298,7 +306,7 @@ enum AudioExporter {
     /// rechterkanaal (float) door aan de schrijver.
     private static func processChunks(
         tempFile: AVAudioFile,
-        write: (_ left: [Float], _ right: [Float], _ frameCount: Int) throws -> Void
+        write: (_ left: [Float], _ right: [Float], _ frameCount: Int, _ startFrame: Int64) throws -> Void
     ) throws {
         tempFile.framePosition = 0
         let chunkFrames: AVAudioFrameCount = 8192
@@ -319,8 +327,24 @@ enum AudioExporter {
             } else {
                 right = left
             }
-            try write(left, right, frameCount)
+            try write(left, right, frameCount, tempFile.framePosition - Int64(frameCount))
         }
+    }
+
+    /// Fade-versterking op een framepositie (lineair in/uit).
+    private static func fadeGain(frame: Int64, totalFrames: Int64,
+                                 sampleRate: Double, fadeIn: Double, fadeOut: Double) -> Float {
+        var gain = 1.0
+        if fadeIn > 0 {
+            let fadeFrames = fadeIn * sampleRate
+            if Double(frame) < fadeFrames { gain = min(gain, Double(frame) / fadeFrames) }
+        }
+        if fadeOut > 0 {
+            let fadeFrames = fadeOut * sampleRate
+            let remaining = Double(totalFrames - frame)
+            if remaining < fadeFrames { gain = min(gain, max(0, remaining / fadeFrames)) }
+        }
+        return Float(gain)
     }
 
     /// Versterking zodat de luidste piek op 99% uitkomt (max. +12 dB),
@@ -328,7 +352,7 @@ enum AudioExporter {
     private static func normalizationGain(tempFile: AVAudioFile, normalize: Bool) throws -> Float {
         guard normalize else { return 1.0 }
         var peak: Float = 0
-        try processChunks(tempFile: tempFile) { left, right, _ in
+        try processChunks(tempFile: tempFile) { left, right, _, _ in
             for sample in left { peak = max(peak, abs(sample)) }
             for sample in right { peak = max(peak, abs(sample)) }
         }
