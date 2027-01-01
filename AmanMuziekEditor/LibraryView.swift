@@ -28,6 +28,7 @@ struct LibraryCard: View {
     @State private var renameText = ""
     @State private var confirmClearFolder = false
     @State private var confirmClearRecent = false
+    @AppStorage("liquidGlassAan") private var liquidGlassOn = true
 
     private var visibleItems: [LibraryItem] {
         let items: [LibraryItem]
@@ -101,12 +102,20 @@ struct LibraryCard: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        .background {
+            if liquidGlassOn {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    }
+            } else {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(Color(.secondarySystemBackground))
+            }
         }
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+        .shadow(color: .black.opacity(liquidGlassOn ? 0.12 : 0.06), radius: 14, y: 6)
         .confirmationDialog(
             "“\(itemToDelete?.title ?? "")” verwijderen?",
             isPresented: Binding(

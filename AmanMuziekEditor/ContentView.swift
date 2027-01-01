@@ -23,6 +23,9 @@ struct ContentView: View {
     /// Weergave: automatisch (volgt iOS), dag of nacht.
     @AppStorage("weergaveModus") private var appearanceMode = "automatisch"
     @AppStorage("trillingenAan") private var hapticsOn = true
+    @AppStorage("liquidGlassAan") private var liquidGlassOn = true
+    @AppStorage("hoesGloedAan") private var coverGlowOn = true
+    @AppStorage("animatiesVerminderen") private var reduceAnimations = false
     @AppStorage("standaardFormaat") private var defaultFormat = "mp3"
     @State private var coverGlowColor = Color.purple
     @State private var showResetSettingsConfirm = false
@@ -47,7 +50,7 @@ struct ContentView: View {
                 : appearanceMode == "nacht" ? .dark
                 : nil
         )
-        .toolbarBackground(.ultraThinMaterial, for: .tabBar)
+        .toolbarBackground(liquidGlassOn ? .ultraThinMaterial : .regularMaterial, for: .tabBar)
         .onAppear { updateCoverGlow() }
         .onChange(of: model.coverJPEGData) { _, _ in updateCoverGlow() }
         .sheet(isPresented: $showImporter) {
@@ -181,22 +184,22 @@ struct ContentView: View {
             Color(.systemBackground)
             LinearGradient(
                 colors: [
-                    coverGlowColor.opacity(0.38),
-                    coverGlowColor.opacity(0.12),
+                    coverGlowColor.opacity(coverGlowOn ? 0.38 : 0),
+                    coverGlowColor.opacity(coverGlowOn ? 0.12 : 0),
                     Color.clear
                 ],
                 startPoint: .top,
                 endPoint: .center
             )
             RadialGradient(
-                colors: [coverGlowColor.opacity(0.30), Color.clear],
+                colors: [coverGlowColor.opacity(coverGlowOn ? 0.30 : 0), Color.clear],
                 center: .top,
                 startRadius: 40,
                 endRadius: 520
             )
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: coverGlowColor)
+        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.8), value: coverGlowColor)
     }
 
     /// Gemiddelde kleur van de hoesfoto als zachte gloed; zonder hoes
@@ -243,7 +246,18 @@ struct ContentView: View {
                              : "Altijd donkere weergave.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Toggle("Liquid glass", isOn: $liquidGlassOn)
+                            .font(.subheadline)
+                        Text(liquidGlassOn
+                             ? "Panelen en onderbalk zijn van glas: transparant met blur."
+                             : "Panelen en onderbalk zijn vaste, ondoorzichtige vlakken.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Hoes-gloed in achtergrond", isOn: $coverGlowOn)
+                            .font(.subheadline)
                         Toggle("Trillingen bij knoppen", isOn: $hapticsOn)
+                            .font(.subheadline)
+                        Toggle("Animaties verminderen", isOn: $reduceAnimations)
                             .font(.subheadline)
                     }
 
@@ -367,6 +381,9 @@ struct ContentView: View {
                     model.skipSeconds = 10
                     appearanceMode = "automatisch"
                     hapticsOn = true
+                    liquidGlassOn = true
+                    coverGlowOn = true
+                    reduceAnimations = false
                     defaultFormat = "mp3"
                     tempoOpen = true
                     eqOpen = true
@@ -813,12 +830,21 @@ struct ContentView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22)
-                .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+        .background {
+            if liquidGlassOn {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22)
+                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+                    }
+            } else {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(Color(.secondarySystemBackground))
+            }
         }
-        .shadow(color: .black.opacity(0.14), radius: 16, y: 8)
+        .shadow(color: .black.opacity(liquidGlassOn ? 0.14 : 0.06), radius: 16, y: 8)
+        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.35), value: liquidGlassOn)
     }
 
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
