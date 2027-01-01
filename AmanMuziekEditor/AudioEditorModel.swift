@@ -78,6 +78,10 @@ final class AudioEditorModel: ObservableObject {
     @Published private(set) var exportedFileSize: Int64 = 0
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var isPlaying: Bool = false
+    /// Golfvorm-pieken (0...1) van het geopende nummer, op de
+    /// achtergrond berekend en per bestand onthouden.
+    @Published private(set) var waveformPeaks: [Float] = []
+    private var waveformCache: [String: [Float]] = [:]
 
     // Bewerking
     @Published var tempo: Double = 1.0 { didSet { applySettings(); saveLastSettings() } }
@@ -416,6 +420,7 @@ final class AudioEditorModel: ObservableObject {
         applySettings()
         scheduleSegment(from: 0)
         updateNowPlaying()
+        computeWaveform(for: url)
     }
 
     // MARK: - Afspelen
@@ -656,6 +661,57 @@ final class AudioEditorModel: ObservableObject {
         normalize = true
         hearOriginal = false
         statusMessage = "Alle instellingen staan weer op normaal."
+    }
+
+    // MARK: - Golfvorm
+
+    /// Bereken 72 pieken voor de golfvorm-speler. Gebeurt op de
+    /// achtergrond en wordt per bestand gecachet, zodat de UI
+    /// soepel blijft; mislukt het, dan blijft de gewone balk staan.
+    private func computeWaveform(for url: URL) {
+        let key = url.path
+        if let cached = waveformCache[key] {
+            waveformPeaks = cached
+            return
+        }
+        waveformPeaks = []
+        Task.detached(priority: .utility) {
+            let peaks = AudioEditorModel.readPeaks(url: url, buckets: 72)
+            await MainActor.run { [weak self] in
+                guard let self, self.fileURL?.path == key else { return }
+                self.waveformCache[key] = peaks
+                self.waveformPeaks = peaks
+            }
+        }
+    }
+
+    nonisolated private static func readPeaks(url: URL, buckets: Int) -> [Float] {
+        guard let file = try? AVAudioFile(forReading: url), file.length > 0 else { return [] }
+        let format = file.processingFormat
+        let framesPerBucket = max(1, Int(file.length) / buckets)
+        var peaks: [Float] = []
+        peaks.reserveCapacity(buckets)
+        var remaining = file.length
+        while peaks.count < buckets, remaining > 0 {
+            let frames = AVAudioFrameCount(min(Int64(framesPerBucket), remaining))
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+                  (try? file.read(into: buffer, frameCount: frames)) != nil,
+                  buffer.frameLength > 0,
+                  let channels = buffer.floatChannelData else { break }
+            var peak: Float = 0
+            let channelCount = Int(format.channelCount)
+            for channel in 0..<channelCount {
+                let samples = channels[channel]
+                var index = 0
+                while index < Int(buffer.frameLength) {
+                    peak = max(peak, abs(samples[index]))
+                    index += 16 // steekproef: snel genoeg, zelfde beeld
+                }
+            }
+            peaks.append(min(1, peak))
+            remaining -= Int64(buffer.frameLength)
+        }
+        return peaks
     }
 
     // MARK: - Now Playing, achtergrond en AirPlay-bediening
@@ -979,6 +1035,7 @@ final class AudioEditorModel: ObservableObject {
         currentFileSize = 0
         currentItemID = nil
         currentSourceItemID = nil
+        waveformPeaks = []
         UserDefaults.standard.removeObject(forKey: "huidigItem")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }

@@ -57,11 +57,13 @@ struct LibraryCard: View {
                 .font(.headline)
 
             if mode == .library {
-                Picker("Map", selection: $tab) {
-                    Text("Origineel").tag(Tab.original)
-                    Text("Bewerkt").tag(Tab.edited)
-                }
-                .pickerStyle(.segmented)
+                GlassSegmented(
+                    options: [("Origineel", "Origineel"), ("Bewerkt", "Bewerkt")],
+                    selection: Binding(
+                        get: { tab.rawValue },
+                        set: { tab = Tab(rawValue: $0) ?? .edited }
+                    )
+                )
             }
 
             TextField("Zoek op titel, artiest of album", text: $searchText)
@@ -210,7 +212,7 @@ struct LibraryCard: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .overlay { Capsule().strokeBorder(Color.purple.opacity(0.45), lineWidth: 1) }
+                            .overlay { Capsule().strokeBorder(Color.teal.opacity(0.50), lineWidth: 1) }
                     }
                     Text("\(timeString(item.duration)) · \(dateString(item.createdAt))")
                         .font(.caption2)

@@ -116,7 +116,7 @@ struct ContentView: View {
                     if model.isImporting {
                         card {
                             HStack(spacing: 10) {
-                                ProgressView()
+                                ProgressRing()
                                 Text("Muziek laden…")
                                     .font(.subheadline)
                             }
@@ -179,27 +179,58 @@ struct ContentView: View {
 
     // MARK: - Achtergrond met hoes-gloed
 
+    @State private var waveDrift = false
+
     private var appBackground: some View {
         ZStack {
             Color(.systemBackground)
-            LinearGradient(
-                colors: [
-                    coverGlowColor.opacity(coverGlowOn ? 0.38 : 0),
-                    coverGlowColor.opacity(coverGlowOn ? 0.12 : 0),
-                    Color.clear
-                ],
-                startPoint: .top,
-                endPoint: .center
-            )
-            RadialGradient(
-                colors: [coverGlowColor.opacity(coverGlowOn ? 0.30 : 0), Color.clear],
-                center: .top,
-                startRadius: 40,
-                endRadius: 520
-            )
+            if liquidGlassOn {
+                // Vloeiende teal/groene golven met warm zon-accent,
+                // zoals in de referentievideo, plus de hoes-gloed.
+                Ellipse()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.teal.opacity(0.55), Color.green.opacity(0.35)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 560, height: 340)
+                    .blur(radius: 60)
+                    .offset(x: waveDrift ? -90 : -150, y: -260)
+                Ellipse()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.0, green: 0.55, blue: 0.45).opacity(0.50),
+                                     Color.teal.opacity(0.25)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 620, height: 380)
+                    .blur(radius: 70)
+                    .offset(x: waveDrift ? 170 : 110, y: 330)
+                Circle()
+                    .fill(Color.orange.opacity(0.42))
+                    .frame(width: 300, height: 300)
+                    .blur(radius: 80)
+                    .offset(x: waveDrift ? 150 : 190, y: -300)
+                if coverGlowOn {
+                    RadialGradient(
+                        colors: [coverGlowColor.opacity(0.34), Color.clear],
+                        center: .top,
+                        startRadius: 40,
+                        endRadius: 540
+                    )
+                }
+            }
         }
         .ignoresSafeArea()
         .animation(reduceAnimations ? nil : .easeInOut(duration: 0.8), value: coverGlowColor)
+        .onAppear {
+            guard !reduceAnimations, liquidGlassOn else { return }
+            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) {
+                waveDrift = true
+            }
+        }
     }
 
     /// Gemiddelde kleur van de hoesfoto als zachte gloed; zonder hoes
@@ -233,12 +264,10 @@ struct ContentView: View {
                 VStack(spacing: 16) {
                     card {
                         sectionTitle("Weergave", systemImage: "circle.lefthalf.filled")
-                        Picker("Weergave", selection: $appearanceMode) {
-                            Label("Automatisch", systemImage: "iphone").tag("automatisch")
-                            Label("Dag", systemImage: "sun.max.fill").tag("dag")
-                            Label("Nacht", systemImage: "moon.fill").tag("nacht")
-                        }
-                        .pickerStyle(.segmented)
+                        GlassSegmented(
+                            options: [("automatisch", "Automatisch"), ("dag", "Dag"), ("nacht", "Nacht")],
+                            selection: $appearanceMode
+                        )
                         Text(appearanceMode == "automatisch"
                              ? "De app volgt de dag/nacht-stand van je iPhone."
                              : appearanceMode == "dag"
@@ -266,11 +295,10 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Standaardformaat")
                                 .font(.subheadline)
-                            Picker("Standaardformaat", selection: $defaultFormat) {
-                                Text("MP3").tag("mp3")
-                                Text("WAV").tag("wav")
-                            }
-                            .pickerStyle(.segmented)
+                            GlassSegmented(
+                                options: [("mp3", "MP3"), ("wav", "WAV")],
+                                selection: $defaultFormat
+                            )
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             Text("MP3-kwaliteit")
@@ -438,7 +466,7 @@ struct ContentView: View {
             .disabled(model.isImporting || model.isExporting)
             if model.isImporting {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    ProgressRing()
                     Text("Muziek laden…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -481,21 +509,38 @@ struct ContentView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Slider(
-                value: Binding(
-                    get: { scrubbing ? scrubTime : model.currentTime },
-                    set: { scrubTime = $0 }
-                ),
-                in: 0...max(model.duration, 0.01)
-            ) { editing in
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    scrubbing = editing
+            if model.waveformPeaks.isEmpty {
+                Slider(
+                    value: Binding(
+                        get: { scrubbing ? scrubTime : model.currentTime },
+                        set: { scrubTime = $0 }
+                    ),
+                    in: 0...max(model.duration, 0.01)
+                ) { editing in
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        scrubbing = editing
+                    }
+                    if editing {
+                        scrubTime = model.currentTime
+                    } else {
+                        model.seek(to: scrubTime)
+                    }
                 }
-                if editing {
-                    scrubTime = model.currentTime
-                } else {
-                    model.seek(to: scrubTime)
+                .tint(.teal)
+            } else {
+                WaveformView(
+                    peaks: model.waveformPeaks,
+                    progress: model.duration > 0
+                        ? (scrubbing ? scrubTime : model.currentTime) / model.duration
+                        : 0
+                ) { fraction, finished in
+                    scrubbing = !finished
+                    scrubTime = fraction * model.duration
+                    if finished {
+                        model.seek(to: scrubTime)
+                    }
                 }
+                .frame(height: 64)
             }
             HStack(spacing: 28) {
                 Button {
@@ -511,12 +556,16 @@ struct ContentView: View {
                 .accessibilityLabel("\(Int(model.skipSeconds)) seconden terug")
                 Button {
                     model.togglePlayPause()
+                    if hapticsOn {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
                 } label: {
                     Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 62))
                         .contentTransition(.symbolEffect(.replace))
                         .shadow(color: coverGlowColor.opacity(0.5), radius: 14, y: 5)
                 }
+                .buttonStyle(GlassPressStyle())
                 Button {
                     model.seek(to: min(model.duration, model.currentTime + model.skipSeconds))
                 } label: {
@@ -668,8 +717,10 @@ struct ContentView: View {
                 )
                 Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                     .font(.subheadline)
+                    .tint(.teal)
                 Toggle("Origineel horen (A/B-vergelijking)", isOn: $model.hearOriginal)
                     .font(.subheadline)
+                    .tint(.teal)
                 Text(model.hearOriginal
                      ? "Je hoort nu het origineel, zonder bewerking."
                      : "Je hoort nu je bewerking. Zet aan om het origineel te vergelijken.")
@@ -743,11 +794,10 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Formaat")
                                 .font(.subheadline)
-                            Picker("Formaat", selection: $defaultFormat) {
-                                Text("MP3").tag("mp3")
-                                Text("WAV").tag("wav")
-                            }
-                            .pickerStyle(.segmented)
+                            GlassSegmented(
+                                options: [("mp3", "MP3"), ("wav", "WAV")],
+                                selection: $defaultFormat
+                            )
                             Text("MP3-kwaliteit")
                                 .font(.subheadline)
                             Picker("MP3-kwaliteit", selection: $model.mp3Bitrate) {
@@ -785,7 +835,7 @@ struct ContentView: View {
                         .disabled(model.isExporting)
                         if model.isExporting {
                             HStack(spacing: 10) {
-                                ProgressView()
+                                ProgressRing()
                                 Text("Bezig met bewaren…")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -836,7 +886,16 @@ struct ContentView: View {
                     .fill(.ultraThinMaterial)
                     .overlay {
                         RoundedRectangle(cornerRadius: 22)
-                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.55),
+                                             Color.white.opacity(0.08),
+                                             Color.teal.opacity(0.25)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.2
+                            )
                     }
             } else {
                 RoundedRectangle(cornerRadius: 22)
@@ -938,6 +997,7 @@ struct SectionHeader: View {
             if let toggle {
                 Toggle("", isOn: toggle)
                     .labelsHidden()
+                    .tint(.teal)
                     .accessibilityLabel("\(title) aan of uit")
             }
             Button {
@@ -986,6 +1046,8 @@ struct FineSlider: View {
                 } label: {
                     Text(valueText)
                         .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .contentTransition(.numericText())
+                        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: valueText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.accentColor.opacity(0.15), in: Capsule())
@@ -1160,4 +1222,156 @@ struct AirPlayButton: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+
+// MARK: - Glijdende glazen selectiepil
+
+/// Segmentkeuze als glazen pil met een vloeistof-indicator die met
+/// springfysica tussen de opties glijdt (matchedGeometryEffect).
+struct GlassSegmented: View {
+    let options: [(value: String, label: String)]
+    @Binding var selection: String
+    @Namespace private var pillNamespace
+    @AppStorage("liquidGlassAan") private var liquidGlassOn = true
+    @AppStorage("animatiesVerminderen") private var reduceAnimations = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.value) { option in
+                Button {
+                    withAnimation(reduceAnimations ? nil : .spring(response: 0.42, dampingFraction: 0.78)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.subheadline.weight(selection == option.value ? .semibold : .regular))
+                        .foregroundStyle(selection == option.value ? Color.white : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background {
+                            if selection == option.value {
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.teal, Color(red: 0.0, green: 0.45, blue: 0.40)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .overlay {
+                                        Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                                    }
+                                    .shadow(color: Color.teal.opacity(0.45), radius: 8, y: 3)
+                                    .matchedGeometryEffect(id: "selectiepil", in: pillNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == option.value ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background {
+            if liquidGlassOn {
+                Capsule().fill(.ultraThinMaterial)
+                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 1) }
+            } else {
+                Capsule().fill(Color(.tertiarySystemBackground))
+            }
+        }
+    }
+}
+
+// MARK: - Golfvorm-speler
+
+/// Golfvorm met teal balken; het gespeelde deel kleurt warm oranje.
+/// Sleep of tik om te scrubben.
+struct WaveformView: View {
+    let peaks: [Float]
+    let progress: Double
+    var onScrub: (_ fraction: Double, _ finished: Bool) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            let barWidth = max(2, width / CGFloat(max(peaks.count, 1)) - 1.5)
+            HStack(alignment: .center, spacing: 1.5) {
+                ForEach(Array(peaks.enumerated()), id: \.offset) { index, peak in
+                    let fraction = peaks.isEmpty ? 0 : Double(index) / Double(peaks.count)
+                    RoundedRectangle(cornerRadius: barWidth / 2)
+                        .fill(fraction <= progress
+                              ? Color.orange
+                              : Color.teal.opacity(0.45))
+                        .frame(
+                            width: barWidth,
+                            height: max(4, CGFloat(peak) * height)
+                        )
+                }
+            }
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let fraction = min(max(0, value.location.x / max(width, 1)), 1)
+                        onScrub(fraction, false)
+                    }
+                    .onEnded { value in
+                        let fraction = min(max(0, value.location.x / max(width, 1)), 1)
+                        onScrub(fraction, true)
+                    }
+            )
+            .accessibilityLabel("Golfvorm, sleep om te scrubben")
+            .accessibilityValue("\(Int(progress * 100)) procent")
+        }
+    }
+}
+
+// MARK: - Ronde voortgangsring
+
+/// Draaiende glazen ring tijdens laden/bewaren.
+struct ProgressRing: View {
+    @State private var spinning = false
+    @AppStorage("animatiesVerminderen") private var reduceAnimations = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.teal.opacity(0.20), lineWidth: 4)
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.teal, Color.orange],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                )
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+        }
+        .frame(width: 30, height: 30)
+        .onAppear {
+            guard !reduceAnimations else { return }
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+        }
+        .accessibilityLabel("Bezig")
+    }
+}
+
+// MARK: - Indruk-morph voor glazen knoppen
+
+/// Knop die bij indrukken zacht inkrimpt en terugveert, als een
+/// glazen druppel.
+struct GlassPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
+            .animation(.spring(response: 0.32, dampingFraction: 0.55), value: configuration.isPressed)
+    }
 }
