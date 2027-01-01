@@ -19,7 +19,8 @@ enum AudioExporter {
         sourceURL: URL,
         baseName: String,
         settings: ExportSettings,
-        format: ExportFormat
+        format: ExportFormat,
+        metadata: ExportMetadata
     ) throws -> URL {
         let documents = try FileManager.default.url(
             for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -27,8 +28,9 @@ enum AudioExporter {
         let exportDir = documents.appendingPathComponent("Export", isDirectory: true)
         try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
 
-        let safeBase = baseName.isEmpty ? "muziek" : baseName
-        let outputURL = exportDir.appendingPathComponent("\(safeBase)-bewerkt.\(format.fileExtension)")
+        // De gekozen titel is de bestandsnaam (veilig gemaakt).
+        let safeBase = sanitizedFileName(baseName)
+        let outputURL = exportDir.appendingPathComponent("\(safeBase).\(format.fileExtension)")
 
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("render-\(UUID().uuidString).wav")
@@ -43,11 +45,32 @@ enum AudioExporter {
         switch format {
         case .wav:
             try writeWAV(tempURL: tempURL, outputURL: outputURL, normalize: settings.normalize)
+            // Titel/artiest/album in een LIST/INFO-chunk. Een hoesfoto
+            // kan niet standaard in WAV; die werkt volledig bij MP3.
+            try MetadataWriter.appendWAVInfo(metadata: metadata, wavURL: outputURL)
         case .mp3:
-            try writeMP3(tempURL: tempURL, outputURL: outputURL,
+            let encodedURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mp3-\(UUID().uuidString).mp3")
+            defer { try? FileManager.default.removeItem(at: encodedURL) }
+            try writeMP3(tempURL: tempURL, outputURL: encodedURL,
                          bitrate: settings.mp3Bitrate, normalize: settings.normalize)
+            // ID3v2-tag met titel/artiest/album/hoesfoto ervóór zetten.
+            try MetadataWriter.prependID3(metadata: metadata, mp3URL: encodedURL, outputURL: outputURL)
         }
         return outputURL
+    }
+
+    /// Maak een titel veilig als bestandsnaam.
+    static func sanitizedFileName(_ name: String) -> String {
+        let illegal = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+            .union(.controlCharacters)
+        var cleaned = name.components(separatedBy: illegal).joined(separator: "-")
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        if cleaned.count > 100 {
+            cleaned = String(cleaned.prefix(100))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        }
+        return cleaned.isEmpty ? "muziek" : cleaned
     }
 
     // MARK: - Stap 1: offline renderen

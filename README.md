@@ -1,12 +1,17 @@
 # Aman Muziek Editor (iOS)
 
-Amaŋs persoonlijke native muziekeditor voor iPhone (versie 1.0).
+Amaŋs persoonlijke native muziekeditor voor iPhone (versie 2.0).
 Volledig Nederlandstalige SwiftUI-app, donker thema.
 
-## Functies (v1)
+## Functies (v2)
 
-- Eigen muziek importeren uit Bestanden (MP3, WAV, M4A/AAC, FLAC voor
-  zover iOS dat ondersteunt). Het bestand wordt naar de app gekopieerd.
+- Eigen muziek importeren uit Bestanden: vrijwel alles is selecteerbaar
+  (MP3, WAV, M4A/AAC, FLAC, AIFF, CAF, AMR en meer) en wordt in de app
+  gedecodeerd naar een genormaliseerde WAV. Ook video's (MP4, MOV, M4V)
+  werken: daar wordt alleen het geluid uit gehaald. OGG/Opus, WMA en MKV
+  kan iOS niet decoderen; de app meldt dat eerlijk.
+- Geluid halen uit een video in Foto's (PHPicker, geen toestemming voor
+  de fotobibliotheek nodig).
 - Afspelen/pauzeren, voortgangsbalk met scrubben, ±10 seconden,
   tijdweergave, live meeluisteren terwijl je schuifjes beweegt.
 - **Tempo** 50%–200% zonder toonhoogteverandering.
@@ -19,7 +24,11 @@ Volledig Nederlandstalige SwiftUI-app, donker thema.
   - WAV, 16-bit PCM stereo
   - MP3 via de meegeleverde LAME-encoder (LGPL), keuze 128/192/320 kbps
   - Normaliseren (luidste piek op 99%, max. +12 dB) aan/uit
-  - Bestandsnaam: `<origineel>-bewerkt.wav` / `.mp3`
+  - Bij het bewaren: titel, artiest en album aanpassen (vooraf ingevuld
+    uit het bestand) en een hoesfoto uit Foto's kiezen. De titel wordt
+    de bestandsnaam. MP3 krijgt ID3v2-tags (titel/artiest/album/hoes),
+    WAV krijgt titel/artiest/album in een LIST/INFO-chunk (een foto kan
+    niet in WAV).
   - Na export: deelmenu, of terugvinden in Bestanden → Op mijn iPhone
     → Aman Muziek Editor → Export
 
@@ -46,6 +55,9 @@ AmanMuziekEditor/
   ContentView.swift           Nederlandstalige interface
   AudioEditorModel.swift      Afspelen, tempo/pitch/EQ/volume
   AudioExporter.swift         Offline export naar WAV en MP3 (LAME)
+  AudioImporter.swift         Import/conversie van audio en video
+  PhotoVideoPicker.swift      Video/hoesfoto kiezen uit Foto's
+  MetadataWriter.swift        ID3-tags (MP3) en INFO-chunk (WAV)
   Info.plist                  App-instellingen
   Assets.xcassets/            App-icoon (1024×1024)
 project.yml                   XcodeGen-projectdefinitie

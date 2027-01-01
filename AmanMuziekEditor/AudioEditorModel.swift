@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// Alle instellingen die zowel bij het afspelen als bij het exporteren
 /// exact dezelfde audioketen doorlopen.
@@ -54,7 +55,14 @@ final class AudioEditorModel: ObservableObject {
     @Published var normalize: Bool = true
     @Published var mp3Bitrate: Int = 320
 
+    // Metadata bij het bewaren (vooraf ingevuld uit het bestand)
+    @Published var metaTitle: String = ""
+    @Published var metaArtist: String = ""
+    @Published var metaAlbum: String = ""
+    @Published var coverJPEGData: Data?
+
     // Export / meldingen
+    @Published private(set) var isImporting: Bool = false
     @Published private(set) var isExporting: Bool = false
     @Published private(set) var exportedURL: URL?
     @Published private(set) var statusMessage: String?
@@ -101,26 +109,71 @@ final class AudioEditorModel: ObservableObject {
 
     // MARK: - Importeren
 
+    /// Bestand uit Bestanden: decodeer naar een genormaliseerde WAV in
+    /// de app (werkt voor vrijwel alle audioformaten én voor video's,
+    /// waar alleen het geluid uit wordt gehaald).
     func importFile(from pickedURL: URL) {
-        let scoped = pickedURL.startAccessingSecurityScopedResource()
-        defer { if scoped { pickedURL.stopAccessingSecurityScopedResource() } }
+        startImport(sourceURL: pickedURL, displayName: pickedURL.lastPathComponent,
+                    securityScoped: true, deleteSourceAfter: false)
+    }
 
-        do {
-            let documents = try FileManager.default.url(
-                for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-            )
-            let importDir = documents.appendingPathComponent("Import", isDirectory: true)
-            try FileManager.default.createDirectory(at: importDir, withIntermediateDirectories: true)
-            let destination = importDir.appendingPathComponent(pickedURL.lastPathComponent)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+    /// Video uit Foto's, al gekopieerd naar de sandbox door de kiezer.
+    func importFromPhotos(copiedURL: URL, displayName: String) {
+        startImport(sourceURL: copiedURL, displayName: displayName,
+                    securityScoped: false, deleteSourceAfter: true)
+    }
+
+    private func startImport(sourceURL: URL, displayName: String,
+                             securityScoped: Bool, deleteSourceAfter: Bool) {
+        guard !isImporting, !isExporting else { return }
+        isImporting = true
+        statusMessage = "Muziek laden…"
+        let previousURL = fileURL
+
+        Task {
+            do {
+                let (normalizedURL, imported) = try await Task.detached(priority: .userInitiated) {
+                    let scoped = securityScoped && sourceURL.startAccessingSecurityScopedResource()
+                    defer {
+                        if scoped { sourceURL.stopAccessingSecurityScopedResource() }
+                        if deleteSourceAfter { try? FileManager.default.removeItem(at: sourceURL) }
+                    }
+                    let metadata = await AudioImporter.readMetadata(sourceURL: sourceURL)
+                    let url = try await AudioImporter.normalize(
+                        sourceURL: sourceURL, displayName: displayName
+                    )
+                    return (url, metadata)
+                }.value
+
+                try load(url: normalizedURL, displayName: displayName)
+                applyImportedMetadata(imported, displayName: displayName)
+                UserDefaults.standard.set(normalizedURL.lastPathComponent, forKey: "laatsteImport")
+                UserDefaults.standard.set(displayName, forKey: "laatsteImportNaam")
+                if let previousURL, previousURL != normalizedURL {
+                    try? FileManager.default.removeItem(at: previousURL)
+                }
+                statusMessage = "“\(fileName)” is geladen. Pas tempo, pitch en equalizer aan en exporteer daarna."
+            } catch {
+                errorMessage = error.localizedDescription
+                statusMessage = nil
             }
-            try FileManager.default.copyItem(at: pickedURL, to: destination)
-            UserDefaults.standard.set(destination.lastPathComponent, forKey: "laatsteImport")
-            try load(url: destination)
-            statusMessage = "“\(fileName)” is geladen. Pas tempo, pitch en equalizer aan en exporteer daarna."
-        } catch {
-            errorMessage = "Dit bestand kon niet worden geladen. Kies een MP3-, WAV-, M4A- of FLAC-bestand uit Bestanden.\n\n(\(error.localizedDescription))"
+            isImporting = false
+        }
+    }
+
+    /// Vul titel/artiest/album/hoes vooraf in: uit het bestand als het
+    /// die heeft, anders de bestandsnaam als titel.
+    private func applyImportedMetadata(_ imported: ImportedMetadata, displayName: String) {
+        let baseName = (displayName as NSString).deletingPathExtension
+        metaTitle = imported.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? imported.title!
+            : baseName
+        metaArtist = imported.artist ?? ""
+        metaAlbum = imported.album ?? ""
+        if let artwork = imported.artworkData, let image = UIImage(data: artwork) {
+            coverJPEGData = CoverPhotoPicker.jpegData(from: image)
+        } else {
+            coverJPEGData = nil
         }
     }
 
@@ -132,10 +185,14 @@ final class AudioEditorModel: ObservableObject {
         let url = documents.appendingPathComponent("Import", isDirectory: true)
             .appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        try? load(url: url)
+        let displayName = UserDefaults.standard.string(forKey: "laatsteImportNaam") ?? name
+        try? load(url: url, displayName: displayName)
+        if hasFile {
+            metaTitle = (displayName as NSString).deletingPathExtension
+        }
     }
 
-    private func load(url: URL) throws {
+    private func load(url: URL, displayName: String) throws {
         let file = try AVAudioFile(forReading: url)
         let sampleRate = file.processingFormat.sampleRate
         let channels = min(AVAudioChannelCount(2), file.processingFormat.channelCount)
@@ -158,7 +215,7 @@ final class AudioEditorModel: ObservableObject {
 
         audioFile = file
         fileURL = url
-        fileName = url.lastPathComponent
+        fileName = displayName
         duration = Double(file.length) / sampleRate
         currentTime = 0
         exportedURL = nil
@@ -317,7 +374,17 @@ final class AudioEditorModel: ObservableObject {
         statusMessage = "Bezig met exporteren als \(format.label)…"
 
         let settings = settingsSnapshot
-        let baseName = (fileName as NSString).deletingPathExtension
+        // De gekozen titel wordt de bestandsnaam; leeg = originele naam.
+        let chosenTitle = metaTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = chosenTitle.isEmpty
+            ? (fileName as NSString).deletingPathExtension
+            : chosenTitle
+        let metadata = ExportMetadata(
+            title: chosenTitle.isEmpty ? baseName : chosenTitle,
+            artist: metaArtist.trimmingCharacters(in: .whitespacesAndNewlines),
+            album: metaAlbum.trimmingCharacters(in: .whitespacesAndNewlines),
+            coverJPEGData: coverJPEGData
+        )
 
         Task {
             do {
@@ -326,7 +393,8 @@ final class AudioEditorModel: ObservableObject {
                         sourceURL: sourceURL,
                         baseName: baseName,
                         settings: settings,
-                        format: format
+                        format: format,
+                        metadata: metadata
                     )
                 }.value
                 exportedURL = url

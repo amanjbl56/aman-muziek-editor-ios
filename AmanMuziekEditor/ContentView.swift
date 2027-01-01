@@ -1,15 +1,32 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var model = AudioEditorModel()
     @State private var showImporter = false
+    @State private var showPhotoPicker = false
+    @State private var showCoverPicker = false
     @State private var scrubbing = false
     @State private var scrubTime: Double = 0
 
-    private var audioTypes: [UTType] {
-        var types: [UTType] = [.audio]
-        for ext in ["mp3", "wav", "m4a", "aac", "flac", "aiff"] {
+    /// Vrijwel alles selecteerbaar maken in Bestanden, zodat muziek
+    /// nooit meer uitgrijsd is. De app controleert daarna zelf of het
+    /// bestand bruikbaar geluid bevat en meldt dat eerlijk als dat
+    /// niet zo is.
+    private var importTypes: [UTType] {
+        var types: [UTType] = [.item, .data, .audio, .movie, .audiovisualContent]
+        let extensions = [
+            // Audio
+            "mp3", "wav", "wave", "m4a", "m4b", "aac", "flac", "aiff", "aif",
+            "caf", "amr", "awb", "alac", "mp2", "mp1", "aifc", "au", "snd",
+            "w64", "rf64", "oga", "ogg", "opus", "wma", "mka", "ape", "wv",
+            "tta", "dsf", "dff", "mid", "midi",
+            // Video / containers (geluid wordt eruit gehaald)
+            "mp4", "mov", "m4v", "3gp", "3gpp", "3g2", "avi", "mkv", "webm",
+            "ts", "mts", "m2ts", "mpg", "mpeg", "wmv", "flv"
+        ]
+        for ext in extensions {
             if let type = UTType(filenameExtension: ext) {
                 types.append(type)
             }
@@ -31,7 +48,7 @@ struct ContentView: View {
                     } else {
                         emptyCard
                     }
-                    Text("Aman Muziek Editor · versie 1.0")
+                    Text("Aman Muziek Editor · versie 2.0")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
@@ -43,7 +60,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: audioTypes,
+                allowedContentTypes: importTypes,
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
@@ -54,6 +71,28 @@ struct ContentView: View {
                 case .failure(let error):
                     model.errorMessage = "Bestand kiezen is mislukt.\n\n(\(error.localizedDescription))"
                 }
+            }
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotoVideoPicker { copiedURL, displayName, errorMessage in
+                    showPhotoPicker = false
+                    if let copiedURL, let displayName {
+                        model.importFromPhotos(copiedURL: copiedURL, displayName: displayName)
+                    } else if let errorMessage {
+                        model.errorMessage = errorMessage
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showCoverPicker) {
+                CoverPhotoPicker { jpegData, errorMessage in
+                    showCoverPicker = false
+                    if let jpegData {
+                        model.coverJPEGData = jpegData
+                    } else if let errorMessage {
+                        model.errorMessage = errorMessage
+                    }
+                }
+                .ignoresSafeArea()
             }
             .alert("Er ging iets mis", isPresented: errorBinding) {
                 Button("OK", role: .cancel) { model.errorMessage = nil }
@@ -97,15 +136,37 @@ struct ContentView: View {
                 }
                 Spacer()
             }
-            Button {
-                showImporter = true
-            } label: {
-                Label(model.hasFile ? "Ander nummer kiezen" : "Muziek kiezen uit Bestanden",
-                      systemImage: "folder")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("Bestanden", systemImage: "folder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    showPhotoPicker = true
+                } label: {
+                    Label("Foto's", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
-            if let status = model.statusMessage {
+            .disabled(model.isImporting || model.isExporting)
+            Text(model.hasFile
+                 ? "Kies een ander nummer uit Bestanden, of haal het geluid uit een video in Foto's."
+                 : "Kies muziek uit Bestanden, of haal het geluid uit een video in Foto's.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if model.isImporting {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Muziek laden…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let status = model.statusMessage, !model.isImporting {
                 Text(status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -119,7 +180,7 @@ struct ContentView: View {
                 Image(systemName: "waveform")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
-                Text("Kies een MP3-, WAV-, M4A- of FLAC-bestand uit Bestanden om te beginnen. Daarna kun je tempo, pitch en equalizer aanpassen en het resultaat als WAV of MP3 bewaren.")
+                Text("Kies muziek uit Bestanden — MP3, WAV, M4A, FLAC en nog veel meer formaten — of haal het geluid uit een video in Foto's. Daarna kun je tempo, pitch en equalizer aanpassen en het resultaat als WAV of MP3 bewaren.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -251,7 +312,38 @@ struct ContentView: View {
 
     private var exportCard: some View {
         card {
-            sectionTitle("Exporteren", systemImage: "square.and.arrow.down")
+            sectionTitle("Bewaren", systemImage: "square.and.arrow.down")
+            Text("Pas hier titel, artiest, album en hoesfoto aan. De titel wordt ook de bestandsnaam. Je mag dit overslaan en direct exporteren.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            metadataField(label: "Titel", text: $model.metaTitle)
+            metadataField(label: "Artiest", text: $model.metaArtist)
+            metadataField(label: "Album", text: $model.metaAlbum)
+            HStack(spacing: 12) {
+                coverPreview
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        showCoverPicker = true
+                    } label: {
+                        Label(model.coverJPEGData == nil ? "Hoesfoto kiezen" : "Andere hoesfoto",
+                              systemImage: "photo")
+                    }
+                    .buttonStyle(.bordered)
+                    if model.coverJPEGData != nil {
+                        Button(role: .destructive) {
+                            model.coverJPEGData = nil
+                        } label: {
+                            Label("Foto verwijderen", systemImage: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                Spacer()
+            }
+            Text("Titel, artiest, album en hoesfoto worden in de MP3 bewaard, zodat spelers ze tonen. Bij WAV worden titel, artiest en album bewaard; een foto kan niet in een WAV-bestand.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
             Toggle("Normaliseren (luidste piek op 99%)", isOn: $model.normalize)
                 .font(.subheadline)
             VStack(alignment: .leading, spacing: 6) {
@@ -338,6 +430,36 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             Slider(value: value, in: range, step: step)
+        }
+    }
+
+    private func metadataField(label: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.subheadline)
+            TextField(label, text: text)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled(false)
+        }
+    }
+
+    @ViewBuilder
+    private var coverPreview: some View {
+        if let data = model.coverJPEGData, let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        } else {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(.tertiarySystemBackground))
+                .frame(width: 72, height: 72)
+                .overlay {
+                    Image(systemName: "music.note")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
         }
     }
 
