@@ -148,7 +148,23 @@ enum AudioExporter {
             interleaved: false
         )
 
-        player.scheduleFile(sourceFile, at: nil)
+        // Alleen het geknipte deel renderen (of alles zonder knip).
+        let trimStartFrame = AVAudioFramePosition(
+            min(max(0, settings.trimStart), Double(sourceFile.length) / sourceRate) * sourceRate
+        )
+        let trimEndSeconds = settings.trimEnd > 0
+            ? min(settings.trimEnd, Double(sourceFile.length) / sourceRate)
+            : Double(sourceFile.length) / sourceRate
+        let trimFrames = max(
+            AVAudioFrameCount(1),
+            AVAudioFrameCount(max(0, trimEndSeconds * sourceRate - Double(trimStartFrame)))
+        )
+        player.scheduleSegment(
+            sourceFile,
+            startingFrame: trimStartFrame,
+            frameCount: trimFrames,
+            at: nil
+        )
         try engine.start()
         player.play()
 
@@ -159,7 +175,7 @@ enum AudioExporter {
 
         // Verwachte lengte na tempo-aanpassing, plus een korte staart
         // voor de vertraging van het tempo/pitch-effect.
-        let expectedFrames = Int64(ceil(Double(sourceFile.length) / settings.tempo * (renderRate / sourceRate)))
+        let expectedFrames = Int64(ceil(Double(trimFrames) / settings.tempo * (renderRate / sourceRate)))
             + Int64(renderRate * 0.05)
         var rendered: Int64 = 0
 

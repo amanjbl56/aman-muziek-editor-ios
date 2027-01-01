@@ -20,6 +20,7 @@ struct PlayerView: View {
     @State private var itemToDelete: LibraryItem?
     @AppStorage("liquidGlassAan") private var liquidGlassOn = true
     @AppStorage("trillingenAan") private var hapticsOn = true
+    @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var themeEnv
 
@@ -196,6 +197,13 @@ struct PlayerView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
+            }
+            if let mode = LoopMode(rawValue: loopModeRaw), mode != .uit {
+                LoopVisualizerView(
+                    mode: mode,
+                    isPlaying: model.isPlaying && model.playbackMode == .player
+                )
+                .frame(height: 104)
             }
             PlayerProgressView(model: model, clock: model.clock)
             HStack(spacing: 18) {

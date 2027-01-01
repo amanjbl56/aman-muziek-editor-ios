@@ -15,6 +15,8 @@ struct ExportSettings: Sendable {
     var mp3Bitrate: Int        // 128 / 192 / 320
     var fadeIn: Double         // seconden
     var fadeOut: Double        // seconden
+    var trimStart: Double = 0  // knippunt begin (seconden in origineel)
+    var trimEnd: Double = 0    // knippunt einde; 0 = tot het einde
 }
 
 enum ExportFormat: Sendable {
@@ -119,6 +121,46 @@ final class AudioEditorModel: ObservableObject {
     }
     /// A/B-vergelijking: true = origineel horen, zonder bewerking.
     @Published var hearOriginal: Bool = false { didSet { applySettings() } }
+    /// Knippunten in seconden van het geopende nummer.
+    @Published private(set) var trimStart: Double = 0
+    @Published private(set) var trimEnd: Double = 0
+    private var trimPreviewActive = false
+
+    var effectiveTrimEnd: Double {
+        trimEnd > 0 ? min(trimEnd, duration) : duration
+    }
+    var isTrimmed: Bool {
+        duration > 0 && (trimStart > 0.05 || effectiveTrimEnd < duration - 0.05)
+    }
+    /// Lengte van het geknipte deel (vóór tempo).
+    var trimmedDuration: Double {
+        max(0, effectiveTrimEnd - trimStart)
+    }
+
+    func setTrimStart(_ value: Double) {
+        trimStart = min(max(0, value), max(0, effectiveTrimEnd - 0.5))
+    }
+
+    func setTrimEnd(_ value: Double) {
+        trimEnd = min(max(value, trimStart + 0.5), duration)
+    }
+
+    func resetTrim() {
+        trimStart = 0
+        trimEnd = duration
+        trimPreviewActive = false
+    }
+
+    /// Speel alleen het geknipte deel af en stop aan het einde.
+    func previewTrim() {
+        guard hasFile else { return }
+        playbackMode = .editor
+        currentPlayerItemID = nil
+        applySettings()
+        seek(to: trimStart)
+        trimPreviewActive = true
+        play()
+    }
 
     // Bibliotheek (Origineel / Bewerkt / Recent)
     @Published private(set) var libraryItems: [LibraryItem] = []
@@ -198,6 +240,24 @@ final class AudioEditorModel: ObservableObject {
             band.gain = 0
             band.bypass = false
         }
+        // Niveau-tap voor de muziek-loop: alleen RMS-meting op de
+        // mixer, geen @Published, dus geen extra schermverversingen.
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+            let samples = channels[0]
+            var sum: Double = 0
+            var count = 0
+            var index = 0
+            while index < Int(buffer.frameLength) {
+                let value = Double(samples[index])
+                sum += value * value
+                count += 1
+                index += 4
+            }
+            if count > 0 {
+                AudioLevelMeter.shared.update(rms: sqrt(sum / Double(count)))
+            }
+        }
         libraryItems = LibraryStore.loadItems()
         loadLastSettings()
         applySettings()
@@ -276,7 +336,9 @@ final class AudioEditorModel: ObservableObject {
             normalize: normalize,
             mp3Bitrate: mp3Bitrate,
             fadeIn: fadeIn,
-            fadeOut: fadeOut
+            fadeOut: fadeOut,
+            trimStart: isTrimmed ? trimStart : 0,
+            trimEnd: isTrimmed ? effectiveTrimEnd : 0
         )
     }
 
@@ -466,6 +528,9 @@ final class AudioEditorModel: ObservableObject {
         self.sampleRate = sampleRate
         currentFileSize = Self.fileSize(of: url)
         duration = Double(file.length) / sampleRate
+        trimStart = 0
+        trimEnd = duration
+        trimPreviewActive = false
         currentTime = 0
         exportedURL = nil
         applySettings()
@@ -519,6 +584,7 @@ final class AudioEditorModel: ObservableObject {
     }
 
     func pause() {
+        trimPreviewActive = false
         updateCurrentTime()
         player.pause()
         isPlaying = false
@@ -616,6 +682,13 @@ final class AudioEditorModel: ObservableObject {
         guard sampleRate > 0 else { return }
         let position = startOffsetTime + Double(playerTime.sampleTime) / sampleRate
         currentTime = min(max(0, position), duration)
+        // Voorbeeld van het geknipte deel: stop netjes aan het einde
+        // en ga terug naar het begin van de selectie.
+        if trimPreviewActive, playbackMode == .editor,
+           currentTime >= effectiveTrimEnd - 0.02 {
+            pause()
+            seek(to: trimStart)
+        }
     }
 
     // MARK: - Instellingen
@@ -743,6 +816,7 @@ final class AudioEditorModel: ObservableObject {
         fadeOut = 0
         normalize = true
         hearOriginal = false
+        resetTrim()
         statusMessage = "Alle instellingen staan weer op normaal."
     }
 
@@ -1051,6 +1125,10 @@ final class AudioEditorModel: ObservableObject {
             currentItemID = loadItem.id
             currentSourceItemID = loadItem.id
             if item.kind == .edited {
+                // Knippunten herstellen op het origineel: de knip
+                // wordt niet dubbel toegepast.
+                trimStart = min(max(0, item.trimStart ?? 0), max(0, duration - 0.5))
+                trimEnd = min(max(item.trimEnd ?? duration, trimStart + 0.5), duration)
                 tempo = item.tempo
                 pitchSemitones = item.pitchSemitones
                 eqGains = EQBands.migrated(item.eqGains)
@@ -1175,9 +1253,9 @@ final class AudioEditorModel: ObservableObject {
         return size.int64Value
     }
 
-    /// Duur na tempo-aanpassing.
+    /// Duur na knippen én tempo-aanpassing.
     var editedDuration: Double {
-        tempo > 0 ? duration / tempo : duration
+        tempo > 0 ? trimmedDuration / tempo : trimmedDuration
     }
 
     /// Verwachte WAV-grootte: exact te berekenen (16-bit stereo PCM
@@ -1580,12 +1658,14 @@ final class AudioEditorModel: ObservableObject {
                 id: id, kind: .edited,
                 title: metadata.title, artist: metadata.artist, album: metadata.album,
                 fileName: fileName, coverFileName: coverFileName,
-                duration: settings.tempo > 0 ? duration / settings.tempo : duration,
+                duration: settings.tempo > 0 ? trimmedDuration / settings.tempo : trimmedDuration,
                 createdAt: Date(), lastOpenedAt: Date(),
                 sourceItemID: currentSourceItemID,
                 tempo: settings.tempo, pitchSemitones: settings.pitchSemitones,
                 eqGains: settings.eqGains, eqEnabled: settings.eqEnabled, volume: settings.volume,
-                formatLabel: format.label
+                formatLabel: format.label,
+                trimStart: isTrimmed ? trimStart : nil,
+                trimEnd: isTrimmed ? effectiveTrimEnd : nil
             )
             libraryItems.append(item)
             persistLibrary()

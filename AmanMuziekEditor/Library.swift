@@ -36,6 +36,9 @@ struct LibraryItem: Codable, Identifiable, Sendable {
     /// Zichtbaar in de Player-lijst. Uit de Player verwijderen zet
     /// dit op false; het bestand blijft dan in de Bibliotheek.
     var inPlayer: Bool = true
+    /// Knippunten in het origineel (alleen bij een geknipte versie).
+    var trimStart: Double? = nil
+    var trimEnd: Double? = nil
 
     /// Labels die de bewerking zichtbaar maken, bijv. "Tempo 150%".
     var badges: [String] {
@@ -57,6 +60,9 @@ struct LibraryItem: Codable, Identifiable, Sendable {
                     result.append("EQ aangepast")
                 }
             }
+            if let trimStart, let trimEnd {
+                result.append("Geknipt \(Self.timeText(trimStart))–\(Self.timeText(trimEnd))")
+            }
             if abs(volume - 1.0) > 0.001 {
                 result.append("Volume \(Int((volume * 100).rounded()))%")
             }
@@ -68,6 +74,11 @@ struct LibraryItem: Codable, Identifiable, Sendable {
             }
         }
         return result
+    }
+
+    static func timeText(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds).rounded())
+        return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
 }
 
@@ -254,5 +265,7 @@ extension LibraryItem {
         volume = try container.decode(Double.self, forKey: .volume)
         formatLabel = try container.decode(String.self, forKey: .formatLabel)
         inPlayer = try container.decodeIfPresent(Bool.self, forKey: .inPlayer) ?? true
+        trimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart)
+        trimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd)
     }
 }

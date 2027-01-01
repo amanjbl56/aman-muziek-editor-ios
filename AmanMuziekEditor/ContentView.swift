@@ -60,6 +60,11 @@ struct ContentView: View {
     @AppStorage("sectieTempoOpen") private var tempoOpen = true
     @AppStorage("sectieEQOpen") private var eqOpen = true
     @AppStorage("sectieVolumeOpen") private var volumeOpen = true
+    /// Knippen staat standaard ingeklapt: hij gebruikt het niet vaak.
+    @AppStorage("sectieKnippenOpen") private var trimOpen = false
+    /// Gekozen muziek-loop mode (Bewerken én Player).
+    @AppStorage("loopMode") private var loopModeRaw = LoopMode.golven.rawValue
+    private var loopMode: LoopMode { LoopMode(rawValue: loopModeRaw) ?? .golven }
     /// Weergave: automatisch (volgt iOS), dag of nacht.
     @AppStorage("weergaveModus") private var appearanceMode = "automatisch"
     @AppStorage("trillingenAan") private var hapticsOn = true
@@ -170,6 +175,7 @@ struct ContentView: View {
                         tempoPitchCard
                         equalizerCard
                         volumeEffectsCard
+                        trimCard
                         saveButton
                     }
                     if let status = model.statusMessage, !model.isImporting {
@@ -352,6 +358,72 @@ struct ContentView: View {
                             .font(.subheadline)
                         Toggle("Animaties verminderen", isOn: $reduceAnimations)
                             .font(.subheadline)
+                    }
+
+                    card {
+                        sectionTitle("Muziek-loop", systemImage: "waveform.path")
+                        Text("Een prachtige visualisatie die meebeweegt op de muziek, in Bewerken én in de Player. Kies de mode die jij het mooist vindt; hij wordt meteen toegepast.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(LoopMode.allCases) { mode in
+                            Button {
+                                loopModeRaw = mode.rawValue
+                                if hapticsOn {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if mode == .uit {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(Color(.tertiarySystemBackground))
+                                            .frame(width: 76, height: 42)
+                                            .overlay {
+                                                Image(systemName: "eye.slash")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                    } else {
+                                        LoopVisualizerView(mode: mode, isPlaying: false, preview: true)
+                                            .frame(width: 76, height: 42)
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(mode.name)
+                                            .font(.subheadline.weight(loopMode == mode ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                        if loopMode == mode {
+                                            Text("Gekozen")
+                                                .font(.caption2)
+                                                .foregroundStyle(accent)
+                                        }
+                                    }
+                                    Spacer()
+                                    if loopMode == mode {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(accent)
+                                            .font(.title3)
+                                    }
+                                }
+                                .padding(8)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .fill(loopMode == mode
+                                              ? accent.opacity(0.12)
+                                              : Color.clear)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 14).strokeBorder(
+                                                loopMode == mode ? accent : Color.primary.opacity(0.10),
+                                                lineWidth: loopMode == mode ? 2 : 1
+                                            )
+                                        }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 14))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Muziek-loop \(mode.name)\(loopMode == mode ? ", gekozen" : "")")
+                            .accessibilityAddTraits(loopMode == mode ? .isSelected : [])
+                        }
+                        Text("De loop reageert op het echte geluidsniveau van je muziek en pauzeert rustig mee. Met “Animaties verminderen” aan blijft hij stilstaand.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     card {
@@ -547,6 +619,8 @@ struct ContentView: View {
                     tempoOpen = true
                     eqOpen = true
                     volumeOpen = true
+                    trimOpen = false
+                    loopModeRaw = LoopMode.golven.rawValue
                 }
                 Button("Annuleren", role: .cancel) {}
             } message: {
@@ -632,6 +706,13 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
+            }
+            if loopMode != .uit {
+                LoopVisualizerView(
+                    mode: loopMode,
+                    isPlaying: model.isPlaying && model.playbackMode == .editor
+                )
+                .frame(height: 92)
             }
             PlayerProgressView(model: model, clock: model.clock)
             HStack(spacing: 28) {
@@ -828,6 +909,76 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    /// Knippen: rustige sectie onderaan, standaard ingeklapt.
+    private var trimCard: some View {
+        card {
+            SectionHeader(
+                title: "Knippen",
+                systemImage: "scissors",
+                expanded: $trimOpen,
+                reset: { model.resetTrim() }
+            )
+            if trimOpen {
+                Text(model.isTrimmed
+                     ? "Alleen het gekleurde deel blijft over: \(trimTime(model.trimStart)) tot \(trimTime(model.effectiveTrimEnd)), nieuwe duur \(trimTime(model.trimmedDuration)). Sleep de handvatten of gebruik − en +."
+                     : "Sleep de handvatten op de golfvorm om een stuk te kiezen. Alleen dat deel wordt bewaard; het origineel blijft heel.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TrimWaveformView(
+                    peaks: model.waveformPeaks,
+                    startFraction: model.duration > 0 ? model.trimStart / model.duration : 0,
+                    endFraction: model.duration > 0 ? model.effectiveTrimEnd / model.duration : 1
+                ) { start, end in
+                    model.setTrimStart(start * model.duration)
+                    model.setTrimEnd(end * model.duration)
+                }
+                .frame(height: 72)
+                trimRow(label: "Begin", value: model.trimStart,
+                        step: { model.setTrimStart(model.trimStart + $0) },
+                        setExact: { model.setTrimStart($0) })
+                trimRow(label: "Einde", value: model.effectiveTrimEnd,
+                        step: { model.setTrimEnd(model.effectiveTrimEnd + $0) },
+                        setExact: { model.setTrimEnd($0) })
+                HStack(spacing: 10) {
+                    Button {
+                        model.setTrimStart(model.currentTime)
+                    } label: {
+                        Label("Begin = nu", systemImage: "arrow.right.to.line")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        model.setTrimEnd(model.currentTime)
+                    } label: {
+                        Label("Einde = nu", systemImage: "arrow.left.to.line")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button {
+                    model.previewTrim()
+                } label: {
+                    Label("Voorbeeld van geknipt deel", systemImage: "play.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Text("Knippen werkt samen met tempo, pitch, equalizer, volume en fades bij het bewaren. Reset (pijl hierboven) maakt het hele nummer weer heel.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func trimRow(label: String, value: Double,
+                         step: @escaping (Double) -> Void,
+                         setExact: @escaping (Double) -> Void) -> some View {
+        TrimTimeRow(label: label, value: value, step: step, setExact: setExact)
+    }
+
+    private func trimTime(_ seconds: Double) -> String {
+        TrimTimeRow.timeText(seconds)
     }
 
     private var saveButton: some View {
@@ -1218,7 +1369,7 @@ struct FineSlider: View {
     @State private var inputText = ""
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var themeEnv
-    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }""
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
 
     var body: some View {
         VStack(spacing: 2) {
@@ -1671,5 +1822,174 @@ struct GlassPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Knippen: golfvorm met twee handvatten
+
+/// Golfvorm met begin- en eindhandvat. Buiten de selectie is het
+/// donker/grijs, erbinnen de themakleur, zodat duidelijk is welk
+/// deel overblijft. Sleep het handvat dat het dichtst bij je vinger is.
+struct TrimWaveformView: View {
+    let peaks: [Float]
+    let startFraction: Double
+    let endFraction: Double
+    var onChange: (_ start: Double, _ end: Double) -> Void
+
+    @State private var activeHandle: Int? // 0 = begin, 1 = einde
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            Canvas { context, size in
+                let accent = themeEnv.accent(dark: colorScheme == .dark)
+                let secondary = themeEnv.secondary(dark: colorScheme == .dark)
+                // Achtergrond van de selectie.
+                let selection = CGRect(
+                    x: CGFloat(startFraction) * size.width, y: 0,
+                    width: CGFloat(max(0, endFraction - startFraction)) * size.width,
+                    height: size.height
+                )
+                context.fill(Path(roundedRect: selection, cornerRadius: 8),
+                             with: .color(accent.opacity(0.13)))
+                if peaks.isEmpty {
+                    context.fill(Path(roundedRect: CGRect(x: 0, y: size.height / 2 - 2,
+                                                          width: size.width, height: 4),
+                                      cornerRadius: 2),
+                                 with: .color(secondary.opacity(0.4)))
+                } else {
+                    let spacing: CGFloat = 1.5
+                    let barWidth = max(1, (size.width - spacing * CGFloat(peaks.count - 1))
+                                       / CGFloat(peaks.count))
+                    for (index, peak) in peaks.enumerated() {
+                        let fraction = Double(index) / Double(peaks.count)
+                        let inside = fraction >= startFraction && fraction <= endFraction
+                        let barHeight = max(4, CGFloat(peak) * size.height)
+                        let rect = CGRect(
+                            x: CGFloat(index) * (barWidth + spacing),
+                            y: (size.height - barHeight) / 2,
+                            width: barWidth, height: barHeight
+                        )
+                        context.fill(
+                            Path(roundedRect: rect, cornerRadius: barWidth / 2),
+                            with: .color(inside ? accent : Color.gray.opacity(0.35))
+                        )
+                    }
+                }
+                // Handvatten: lijn + knop met pijltjes.
+                for (fraction, _) in [(startFraction, 0), (endFraction, 1)] {
+                    let x = min(max(CGFloat(fraction) * size.width, 7), size.width - 7)
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: 2))
+                    line.addLine(to: CGPoint(x: x, y: size.height - 2))
+                    context.stroke(line, with: .color(accent), lineWidth: 2.5)
+                    let knob = CGRect(x: x - 9, y: size.height / 2 - 14, width: 18, height: 28)
+                    context.fill(Path(roundedRect: knob, cornerRadius: 6),
+                                 with: .color(accent))
+                    context.fill(Path(roundedRect: CGRect(x: x - 1, y: size.height / 2 - 7,
+                                                          width: 2, height: 14),
+                                      cornerRadius: 1),
+                                 with: .color(themeEnv.onAccent(dark: colorScheme == .dark)))
+                }
+            }
+            .frame(width: width, height: geometry.size.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let fraction = min(max(0, value.location.x / width), 1)
+                        if activeHandle == nil {
+                            activeHandle = abs(fraction - startFraction)
+                                <= abs(fraction - endFraction) ? 0 : 1
+                        }
+                        if activeHandle == 0 {
+                            onChange(min(fraction, endFraction), endFraction)
+                        } else {
+                            onChange(startFraction, max(fraction, startFraction))
+                        }
+                    }
+                    .onEnded { _ in activeHandle = nil }
+            )
+            .accessibilityLabel("Knip-golfvorm, sleep de handvatten om begin en einde te kiezen")
+        }
+    }
+}
+
+/// Eén rij voor begin/einde: − en + in tienden, exacte tijd tikbaar
+/// om te typen (bijv. 1:30 of 90 of 1:30,5).
+struct TrimTimeRow: View {
+    let label: String
+    let value: Double
+    var step: (Double) -> Void
+    var setExact: (Double) -> Void
+
+    @State private var showInput = false
+    @State private var inputText = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appTheme) private var themeEnv
+    private var accent: Color { themeEnv.accent(dark: colorScheme == .dark) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.subheadline)
+                .frame(width: 52, alignment: .leading)
+            StepButton(systemName: "minus", accessibilityLabel: "\(label) 0,1 seconde terug") {
+                step(-0.1)
+            }
+            Button {
+                inputText = Self.timeText(value)
+                showInput = true
+            } label: {
+                Text(Self.timeText(value))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(accent)
+                    .background(accent.opacity(0.14), in: Capsule())
+            }
+            .accessibilityLabel("\(label) is \(Self.timeText(value)). Tik om exact in te stellen")
+            StepButton(systemName: "plus", accessibilityLabel: "\(label) 0,1 seconde vooruit") {
+                step(0.1)
+            }
+            Spacer()
+        }
+        .alert("\(label) instellen", isPresented: $showInput) {
+            TextField("bijv. 1:30,5", text: $inputText)
+                .keyboardType(.numbersAndPunctuation)
+            Button("Annuleren", role: .cancel) {}
+            Button("Stel in") {
+                if let seconds = Self.parseTime(inputText) {
+                    setExact(seconds)
+                }
+            }
+        } message: {
+            Text("Typ de tijd als minuten:seconden, bijvoorbeeld 0:30 of 2:45,5. Alleen seconden mag ook.")
+        }
+    }
+
+    static func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00,0" }
+        let tenths = Int((seconds * 10).rounded())
+        let minutes = tenths / 600
+        let rest = tenths % 600
+        return "\(minutes):\(String(format: "%02d", rest / 10)),\(rest % 10)"
+    }
+
+    static func parseTime(_ text: String) -> Double? {
+        let cleaned = text
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.contains(":") {
+            let parts = cleaned.split(separator: ":")
+            guard parts.count == 2,
+                  let minutes = Double(parts[0]),
+                  let seconds = Double(parts[1]) else { return nil }
+            return minutes * 60 + seconds
+        }
+        return Double(cleaned)
     }
 }
